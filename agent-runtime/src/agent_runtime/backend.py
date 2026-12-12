@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -16,6 +16,8 @@ class Claimed:
     agent_id: str
     input: str
     config: dict
+    connections: dict = field(default_factory=dict)
+    resume: dict | None = None
 
 
 def _clean(value):
@@ -62,13 +64,14 @@ class BackendClient:
         if r.status_code == 204:
             return None
         d = r.json()
-        return Claimed(d["executionId"], d["taskId"], d["workspaceId"], d["agentId"], d["input"], d["config"])
+        return Claimed(d["executionId"], d["taskId"], d["workspaceId"], d["agentId"], d["input"], d["config"],
+                       d.get("connections") or {}, d.get("resume"))
 
     async def heartbeat(self, execution_id):
         r = await self._send(
             "POST", f"/internal/executions/{execution_id}/heartbeat", {"workerId": self.worker_id}, timeout=10, idempotent=True
         )
-        return r.status_code != 409
+        return "cancel" if r.status_code == 200 else r.status_code != 409
 
     async def event(self, execution_id, type, payload):
         r = await self._send(
@@ -77,6 +80,12 @@ class BackendClient:
             {"workerId": self.worker_id, "type": type, "payload": payload},
         )
         return r.status_code != 409
+
+    async def request_approval(self, execution_id, tool, args):
+        r = await self._send(
+            "POST", f"/internal/executions/{execution_id}/approvals", {"workerId": self.worker_id, "tool": tool, "args": args}
+        )
+        return None if r.status_code == 409 else r.json()["approvalId"]
 
     async def create_child(self, parent_execution_id, agent_id, text):
         r = await self._send(

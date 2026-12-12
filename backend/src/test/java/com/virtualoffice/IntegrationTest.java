@@ -17,7 +17,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
         "app.jwt-secret=test-jwt-secret-0123456789abcdef0123456789",
         "app.internal-token=test-internal-token-0123456789abcdef0123",
         "app.admin-email=admin@example.com",
-        "app.admin-password=password123"})
+        "app.admin-password=password123",
+        "app.master-key=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="})
 @ImportTestcontainers(IntegrationTest.class)
 abstract class IntegrationTest {
     @ServiceConnection
@@ -37,6 +38,14 @@ abstract class IntegrationTest {
 
     protected ResponseEntity<String> post(String path, Object body, String token) {
         return http().post().uri(path).headers(h -> bearer(h, token)).body(body).retrieve().toEntity(String.class);
+    }
+
+    protected ResponseEntity<String> exchange(org.springframework.http.HttpMethod method, String path, Object body, String token, Object workspace) {
+        var req = http().method(method).uri(path).headers(h -> {
+            bearer(h, token);
+            if (workspace != null) h.set("X-Workspace-Id", workspace.toString());
+        });
+        return (body == null ? req : req.body(body)).retrieve().toEntity(String.class);
     }
 
     protected ResponseEntity<String> postInternal(String path, Object body) {

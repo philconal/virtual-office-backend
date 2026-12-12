@@ -50,8 +50,8 @@ class AuthController {
         var cu = CurrentUser.from(jwt, workspaces);
         var u = db.sql("SELECT email, display_name FROM users WHERE id = :id").param("id", cu.userId())
                 .query((rs, i) -> Map.of("email", rs.getString(1), "displayName", rs.getString(2))).single();
-        var w = workspaces.firstFor(cu.userId()).orElseThrow();
-        return Map.of("email", u.get("email"), "displayName", u.get("displayName"),
-                "workspace", Map.of("id", w.id(), "name", w.name()));
+        var all = workspaces.listFor(cu.userId());
+        var w = all.stream().filter(x -> x.id().equals(cu.workspaceId())).findFirst().orElseThrow();
+        return Map.of("email", u.get("email"), "displayName", u.get("displayName"), "workspace", w, "workspaces", all);
     }
 }

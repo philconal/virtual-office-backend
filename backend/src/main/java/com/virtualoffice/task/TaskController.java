@@ -1,10 +1,13 @@
 package com.virtualoffice.task;
 
 import com.virtualoffice.auth.CurrentUser;
+import com.virtualoffice.execution.ExecutionQueue;
+import com.virtualoffice.workspace.Permissions;
 import com.virtualoffice.workspace.Workspaces;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -28,11 +31,15 @@ class TaskController {
     }
 
     private final Tasks tasks;
+    private final ExecutionQueue queue;
     private final Workspaces workspaces;
+    private final Permissions permissions;
 
-    TaskController(Tasks tasks, Workspaces workspaces) {
+    TaskController(Tasks tasks, ExecutionQueue queue, Workspaces workspaces, Permissions permissions) {
+        this.queue = queue;
         this.tasks = tasks;
         this.workspaces = workspaces;
+        this.permissions = permissions;
     }
 
     @PostMapping("/api/agents/{id}/tasks")
@@ -42,9 +49,18 @@ class TaskController {
         return Map.of("taskId", tasks.create(cu.workspaceId(), cu.userId(), id, in.text()));
     }
 
+    @PostMapping("/api/tasks/{id}/cancel")
+    Map<String, String> cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        var cu = CurrentUser.from(jwt, workspaces);
+        permissions.requireCancel(cu, id);
+        return Map.of("taskId", id.toString(), "status", queue.cancel(cu.workspaceId(), id));
+    }
+
     @GetMapping("/api/tasks")
     List<Tasks.TaskView> list(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String agent,
-            @RequestParam(defaultValue = "50") int limit) {
-        return tasks.list(CurrentUser.from(jwt, workspaces).workspaceId(), agent, Math.max(1, Math.min(limit, 200)));
+            @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(required = false) Instant before,
+            @RequestParam(required = false) UUID beforeId) {
+        return tasks.list(CurrentUser.from(jwt, workspaces).workspaceId(), agent, Math.max(1, Math.min(limit, 200)), before, beforeId);
     }
 }

@@ -8,12 +8,18 @@ MAX_MATCHES = 200
 SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", "dist", "build"}
 
 
+def is_secret(f: Path) -> bool:
+    return f.name == ".env" or (f.name.startswith(".env.") and f.name != ".env.example")
+
+
 def safe_path(root: Path, p: str) -> Path:
     """Resolve p under root; symlinks are followed first, so one pointing outside is refused too."""
     base = Path(root).resolve()
     target = (base / p).resolve()
     if not target.is_relative_to(base):
         raise ValueError(f"{p} is outside the workspace")
+    if is_secret(target):
+        raise ValueError(f"{p} holds secrets and cannot be read")
     return target
 
 
@@ -46,7 +52,7 @@ def grep(root: Path, pattern: str, path: str = ".") -> str:
     base, hits = Path(root).resolve(), []
     files = [start] if start.is_file() else sorted(start.rglob("*"))
     for f in files:
-        if not f.is_file() or SKIP_DIRS & set(f.relative_to(base).parts):
+        if not f.is_file() or is_secret(f.resolve()) or SKIP_DIRS & set(f.relative_to(base).parts):
             continue
         try:
             if not f.resolve().is_relative_to(base):  # symlinked file pointing outside

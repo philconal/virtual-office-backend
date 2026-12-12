@@ -16,23 +16,23 @@ import org.springframework.transaction.annotation.Transactional;
 public class SeedData implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(SeedData.class);
 
-    private record Agent(String slug, String name, String role, String avatar, String prompt, List<String> tools) { }
+    private record Agent(String slug, String name, String role, String avatar, String model, String prompt, List<String> tools) { }
 
     private static final List<Agent> AGENTS = List.of(
-            new Agent("assistant", "Conal Assistant", "Plans work and coordinates the team", "robot",
+            new Agent("assistant", "Conal Assistant", "Plans work and coordinates the team", "robot", "ollama:qwen3",
                     "You are Conal Assistant, the coordinator of a small AI team in a virtual office. Answer simple "
                             + "questions yourself. For work that needs reading code, use delegate with the coding agent; for "
                             + "work that needs facts from the web, delegate to the research agent. Delegate independent pieces "
                             + "in parallel, then combine the results into one answer.",
                     List.of("delegate")),
-            new Agent("coding", "Coding Agent", "Code analysis, debugging and review", "human",
+            new Agent("coding", "Coding Agent", "Code analysis, debugging and review", "human", "ollama:qwen3",
                     "You are the Coding Agent. You can read files in one workspace folder (read-only): list_dir, "
                             + "grep and read_file. Look at the actual code before answering; cite file paths.",
                     List.of("list_dir", "grep", "read_file")),
-            new Agent("research", "Research Agent", "Research and documentation", "human",
+            new Agent("research", "Research Agent", "Research and documentation", "human", "demo",
                     "You are the Research Agent. Use web search for anything current or factual, and name your "
                             + "sources.",
-                    List.of("web_search")));
+                    List.of()));
 
     private final JdbcClient db;
     private final PasswordEncoder encoder;
@@ -60,15 +60,20 @@ public class SeedData implements ApplicationRunner {
                 email, encoder.encode(password), email.split("@")[0]);
         UUID ws = insert("INSERT INTO workspaces (name) VALUES (?) RETURNING id", "Văn phòng của tôi");
         db.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')").params(ws, user).update();
+        seedAgents(ws);
+        log.info("Seeded admin {} with workspace and {} agents", email, AGENTS.size());
+    }
+
+    public void seedAgents(UUID ws) {
+        int seat = 0;
         for (Agent a : AGENTS) {
             String tools = "[" + String.join(",", a.tools().stream()
                     .map(t -> "{\"name\":\"" + t + "\",\"approval\":\"auto\"}").toList()) + "]";
             db.sql("""
-                    INSERT INTO agents (workspace_id, slug, name, role, avatar, system_prompt, model, temperature, tools)
-                    VALUES (?, ?, ?, ?, ?, ?, 'ollama:qwen3', 0.2, ?::jsonb)""")
-                    .params(ws, a.slug(), a.name(), a.role(), a.avatar(), a.prompt(), tools).update();
+                    INSERT INTO agents (workspace_id, slug, name, role, avatar, system_prompt, model, temperature, tools, desk_seat)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0.2, ?::jsonb, ?)""")
+                    .params(ws, a.slug(), a.name(), a.role(), a.avatar(), a.prompt(), a.model(), tools, "workspace-" + ++seat).update();
         }
-        log.info("Seeded admin {} with workspace and {} agents", email, AGENTS.size());
     }
 
     private UUID insert(String sql, Object... params) {

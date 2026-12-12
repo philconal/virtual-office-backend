@@ -8,6 +8,7 @@ app:
   internal-token: ${INTERNAL_TOKEN}
   admin-email: ${ADMIN_EMAIL:}
   admin-password: ${ADMIN_PASSWORD:}
+  master-key: ${MASTER_KEY}
 management:
   endpoints:
     web:

@@ -19,7 +19,7 @@ class DemoGraph:
         self.kind, self.ctx, self.delay = kind, ctx, delay
 
     async def aget_state(self, config):
-        return SimpleNamespace(next=())
+        return SimpleNamespace(next=(), interrupts=())
 
     async def astream(self, inputs, config=None, stream_mode=None):
         task = inputs["messages"][-1][1]

@@ -13,7 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from agent_runtime.agent import Ctx, build_agent
 from agent_runtime.backend import BackendClient, BackendUnavailable
-from agent_runtime.execute import run_execution
+from agent_runtime.execute import describe, run_execution
 
 log = logging.getLogger("worker")
 
@@ -25,12 +25,17 @@ class Lease:
         self.client = client
         self.execution_id = execution_id
         self.lost = asyncio.Event()
+        self.cancelled = False
         self.task = None
 
     def lose(self):
         self.lost.set()
         if self.task:
             self.task.cancel()
+
+    def cancel(self):
+        self.cancelled = True
+        self.task.cancel()
 
     async def event(self, type, payload):
         if self.lost.is_set():
@@ -59,7 +64,11 @@ class Worker:
         while True:
             await self.sleep(self.heartbeat_s)
             try:
-                if not await self.client.heartbeat(lease.execution_id):
+                beat = await self.client.heartbeat(lease.execution_id)
+                if beat == "cancel":
+                    lease.cancel()
+                    return
+                if not beat:
                     lease.lose()
                     return
             except httpx.HTTPStatusError as e:
@@ -75,7 +84,12 @@ class Worker:
         lease.task = asyncio.current_task()
         beat = asyncio.create_task(self._heartbeats(lease))
         try:
-            await self.run(claimed, lease)
+            try:
+                await self.run(claimed, lease)
+            except asyncio.CancelledError:
+                if not lease.cancelled:
+                    raise
+                await lease.event("TASK_CANCELLED", {})
         except Exception:
             log.exception("execution %s crashed", claimed.execution_id)
         finally:
@@ -110,6 +124,18 @@ class Worker:
             await asyncio.gather(*pending, return_exceptions=True)
 
 
+def make_run(root, client, saver):
+    async def run(claimed, lease):
+        try:
+            graph = await build_agent(claimed.config, Ctx(root, client, claimed.execution_id, connections=claimed.connections), saver)
+        except Exception as e:
+            await lease.event("TASK_FAILED", {"error": describe(e)})
+            return
+        await run_execution(claimed, lease, graph)
+
+    return run
+
+
 async def main():
     worker_id = f"{socket.gethostname()}-{os.getpid()}-{secrets.token_hex(3)}"
     client = BackendClient(os.environ["BACKEND_URL"], os.environ["INTERNAL_TOKEN"], worker_id)
@@ -127,13 +153,7 @@ async def main():
         saver = AsyncPostgresSaver(pool)
         await saver.setup()
 
-        async def run(claimed, lease):
-            try:
-                graph = build_agent(claimed.config, Ctx(root, client, claimed.execution_id), saver)
-            except Exception as e:
-                await lease.event("TASK_FAILED", {"error": str(e) or type(e).__name__})
-                return
-            await run_execution(claimed, lease, graph)
+        run = make_run(root, client, saver)
 
         await Worker(client, run, int(os.environ.get("WORKER_CONCURRENCY", "4"))).run_forever(stop)
 

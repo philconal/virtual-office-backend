@@ -58,3 +58,15 @@ def test_grep_finds_matches_and_skips_dependency_folders(root):
 
 def test_grep_rejects_bad_regex(root):
     assert grep(root, "(").startswith("Error:")
+
+
+def test_env_files_are_never_read(root):
+    (root / ".env").write_text("MASTER_KEY=s3cret\n")
+    (root / ".env.local").write_text("TOKEN=s3cret\n")
+    (root / ".env.example").write_text("MASTER_KEY=\n")
+    (root / "alias").symlink_to(root / ".env")
+    assert read_file(root, ".env").startswith("Error:")
+    assert read_file(root, "alias").startswith("Error:")
+    assert read_file(root, ".env.example") == "MASTER_KEY=\n"
+    assert "s3cret" not in grep(root, "s3cret")
+    assert grep(root, "MASTER_KEY") == ".env.example:1: MASTER_KEY="

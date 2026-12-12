@@ -2,7 +2,7 @@ import asyncio
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +14,7 @@ from agent_runtime import tools as files
 from agent_runtime.backend import BackendClient
 from agent_runtime.delegate import run_delegate
 from agent_runtime.demo import DemoGraph
+from agent_runtime.mcp import GITHUB_MCP_URL, github_tools, guarded, model_name
 
 WEB_SEARCH = {"type": "web_search_20260318", "name": "web_search", "max_uses": 5}
 
@@ -29,6 +30,7 @@ class Ctx:
     execution_id: str
     sleep: Callable = asyncio.sleep
     clock: Callable = time.monotonic
+    connections: dict = field(default_factory=dict)
 
 
 def _file_tools(root: Path):
@@ -62,8 +64,21 @@ def _delegate_tool(ctx: Ctx, delegates: list[str]):
     return delegate
 
 
-def _tool_names(config: dict) -> list[str]:
-    return [t["name"] for t in config.get("tools") or []]
+async def _github(ctx: Ctx, entries: list[dict]) -> list:
+    found = []
+    for connection in {e["connection"] for e in entries}:
+        wanted = {e["name"].removeprefix("github."): e["approval"] for e in entries if e["connection"] == connection}
+        secret = ctx.connections.get(connection)
+        if not secret:
+            raise ConfigError(f"connection {connection} is missing")
+        tools = await github_tools(secret["token"], wanted, GITHUB_MCP_URL)
+        got = {t.name.removeprefix("github.") for t in tools}
+        if wanted.keys() - got:
+            raise ConfigError(f"tools not found on the GitHub MCP server: {sorted(wanted.keys() - got)}")
+        for t in tools:
+            t = t.model_copy(update={"name": model_name(t.name)})
+            found.append(guarded(t) if wanted[t.name.removeprefix("github__")] == "ask" else t)
+    return found
 
 
 def _model(spec: str, temperature):
@@ -76,23 +91,32 @@ def _model(spec: str, temperature):
     raise ConfigError(f"unsupported model {spec}")
 
 
-def build_agent(config: dict, ctx: Ctx, checkpointer):
-    spec, names = config["model"], _tool_names(config)
+async def build_agent(config: dict, ctx: Ctx, checkpointer):
+    entries = config.get("tools") or []
+    spec, names = config["model"], [t["name"] for t in entries]
     if spec == "demo":
         kind = "assistant" if "delegate" in names else "coding" if "read_file" in names else "research"
         return DemoGraph(kind, ctx)
     model = _model(spec, config.get("temperature"))
     available = _file_tools(ctx.workspace_root)
+    approval = {t["name"]: t.get("approval", "auto") for t in entries}
     chosen = []
     for name in names:
+        if name.startswith("github."):
+            continue
         if name in available:
             chosen.append(available[name])
         elif name == "web_search":
             if not spec.startswith("anthropic:"):
                 raise ConfigError("tool web_search requires an anthropic model")
+            if approval[name] == "ask":
+                raise ConfigError("tool web_search cannot require approval")
             chosen.append(WEB_SEARCH)
         elif name == "delegate":
             chosen.append(_delegate_tool(ctx, config.get("delegates") or []))
         else:
             raise ConfigError(f"unknown tool {name}")
+        if approval[name] == "ask":
+            chosen[-1] = guarded(chosen[-1])
+    chosen += await _github(ctx, [e for e in entries if e["name"].startswith("github.")])
     return create_react_agent(model, chosen, prompt=config.get("systemPrompt"), checkpointer=checkpointer)

@@ -1,6 +1,8 @@
 package com.virtualoffice.task;
 
 import com.virtualoffice.agent.Agents;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -36,7 +38,7 @@ public class Tasks {
         var row = db.sql("""
                 SELECT t.id, t.workspace_id, a.slug FROM agent_executions e
                 JOIN tasks t ON t.id = e.task_id JOIN agents a ON a.id = t.agent_id
-                WHERE e.id = ? AND e.status = 'running' AND e.worker_id = ?
+                WHERE e.id = ? AND e.status = 'running' AND e.worker_id = ? AND e.cancel_requested_at IS NULL
                 FOR UPDATE OF e""")
                 .params(parentExecutionId, workerId).query().listOfRows();
         if (row.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "parent execution is not running for this worker");
@@ -58,25 +60,29 @@ public class Tasks {
     private UUID insert(UUID workspaceId, UUID userId, UUID parentTaskId, String slug, String text) {
         var agent = agents.find(workspaceId, slug)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
+        db.sql("SELECT id FROM agents WHERE id = ? AND archived_at IS NULL FOR SHARE").param(agent.id()).query(UUID.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
         UUID taskId = db.sql("INSERT INTO tasks (workspace_id, agent_id, created_by, parent_task_id, input) VALUES (?, ?, ?, ?, ?) RETURNING id")
                 .params(workspaceId, agent.id(), userId, parentTaskId, text).query(UUID.class).single();
         db.sql("""
                 INSERT INTO agent_executions (task_id, agent_id, config_snapshot)
                 SELECT :t, id, jsonb_build_object('name', name, 'systemPrompt', system_prompt, 'model', model,
-                  'temperature', temperature, 'tools', tools, 'version', version,
+                  'temperature', temperature, 'tools', tools, 'version', version, 'maxSteps', max_steps,
                   'delegates', (SELECT coalesce(jsonb_agg(o.slug ORDER BY o.slug), '[]') FROM agents o
-                                WHERE o.workspace_id = agents.workspace_id AND o.id <> agents.id))
+                                WHERE o.workspace_id = agents.workspace_id AND o.id <> agents.id AND o.archived_at IS NULL))
                 FROM agents WHERE id = :a""")
                 .param("t", taskId).param("a", agent.id()).update();
         return taskId;
     }
 
-    public List<TaskView> list(UUID workspaceId, String slug, int limit) {
+    public List<TaskView> list(UUID workspaceId, String slug, int limit, Instant before, UUID beforeId) {
         return db.sql("""
                 SELECT t.id, a.slug AS agent_id, t.input, t.status, t.result, t.error, t.created_at, t.finished_at
                 FROM tasks t JOIN agents a ON a.id = t.agent_id
                 WHERE t.workspace_id = :w AND (CAST(:s AS text) IS NULL OR a.slug = :s)
-                ORDER BY t.created_at DESC, t.id LIMIT :l""")
-                .param("w", workspaceId).param("s", slug).param("l", limit).query(TaskView.class).list();
+                  AND (CAST(:b AS timestamptz) IS NULL OR t.created_at < :b
+                       OR (t.created_at = :b AND t.id < CAST(:bi AS uuid)))
+                ORDER BY t.created_at DESC, t.id DESC LIMIT :l""")
+                .param("w", workspaceId).param("s", slug).param("b", before == null ? null : Timestamp.from(before)).param("bi", beforeId).param("l", limit).query(TaskView.class).list();
     }
 }
