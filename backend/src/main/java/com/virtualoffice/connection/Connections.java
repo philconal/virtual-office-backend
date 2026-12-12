@@ -96,10 +96,11 @@ public class Connections {
         return json.readValue(raw, new TypeReference<List<ToolInfo>>() { });
     }
 
-    public Map<UUID, Secret> secrets(Set<UUID> ids) {
+    public Map<UUID, Secret> secrets(UUID workspaceId, Set<UUID> ids) {
         Map<UUID, Secret> out = new HashMap<>();
         if (ids.isEmpty()) return out;
-        db.sql("SELECT id, kind, credentials FROM connections WHERE id IN (:ids)").param("ids", ids)
+        db.sql("SELECT id, kind, credentials FROM connections WHERE workspace_id = :w AND id IN (:ids)")
+                .param("w", workspaceId).param("ids", ids)
                 .query((rs, i) -> out.put(rs.getObject("id", UUID.class),
                         new Secret(rs.getString("kind"), crypto.decrypt(rs.getBytes("credentials"))))).list();
         return out;

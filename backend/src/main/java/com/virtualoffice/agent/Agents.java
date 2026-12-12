@@ -4,6 +4,7 @@ import com.virtualoffice.connection.Connections;
 import com.virtualoffice.connection.GithubGateway;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,8 +45,11 @@ public class Agents {
     public ToolsView setTools(UUID workspaceId, String slug, List<ToolConfig> in) {
         var agent = find(workspaceId, slug).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
         var out = new ArrayList<ToolConfig>();
+        var names = new HashSet<String>();
         for (var t : in) {
-            if (t.name() == null || t.name().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "thiếu tên tool");
+            if (t == null || t.name() == null || t.name().isBlank())
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "thiếu tên tool");
+            if (!names.add(t.name())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "tool trùng: " + t.name());
             if (t.approval() != null && !t.approval().equals("auto") && !t.approval().equals("ask"))
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "approval không hợp lệ cho tool " + t.name());
             boolean readOnly = true;
@@ -62,6 +66,8 @@ public class Agents {
                 readOnly = info.get().readOnly();
             } else if (!BUILTINS.contains(t.name())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "tool không tồn tại: " + t.name());
+            } else if (t.connection() != null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "tool " + t.name() + " không dùng connection");
             }
             out.add(new ToolConfig(t.name(), t.approval() != null ? t.approval() : readOnly ? "auto" : "ask", t.connection()));
         }

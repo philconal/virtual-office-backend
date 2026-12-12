@@ -71,15 +71,22 @@ public class ExecutionQueue {
                 db.sql("UPDATE tasks SET status = 'running' WHERE id = ?").param(taskId).update();
                 var t = db.sql("SELECT t.workspace_id, t.input, a.slug FROM tasks t JOIN agents a ON a.id = t.agent_id WHERE t.id = ?")
                         .param(taskId).query().singleRow();
-                Map<String, Object> config = json.readValue((String) row.get("config"), Map.class);
+                UUID workspaceId = (UUID) t.get("workspace_id");
+                Map<String, Object> config;
                 Map<String, Connections.Secret> secrets = new HashMap<>();
                 try {
+                    config = json.readValue((String) row.get("config"), Map.class);
                     var ids = new HashSet<UUID>();
-                    for (var tool : (List<Map<String, Object>>) config.get("tools"))
-                        if (tool.get("connection") != null) ids.add(UUID.fromString((String) tool.get("connection")));
-                    connections.secrets(ids).forEach((k, v) -> secrets.put(k.toString(), v));
-                } catch (IllegalStateException e) {
-                    String error = "cannot decrypt connection";
+                    var tools = (List<Map<String, Object>>) config.get("tools");
+                    if (tools != null)
+                        for (var tool : tools)
+                            if (tool.get("connection") != null) ids.add(UUID.fromString((String) tool.get("connection")));
+                    var found = connections.secrets(workspaceId, ids);
+                    if (found.size() != ids.size()) throw new IllegalStateException("connection not found");
+                    found.forEach((k, v) -> secrets.put(k.toString(), v));
+                } catch (RuntimeException e) {
+                    String error = Set.of("cannot decrypt connection", "connection not found").contains(e.getMessage())
+                            ? e.getMessage() : "invalid execution config";
                     finish(id, "failed", "error", error);
                     emit(events, id, "TASK_FAILED", Map.of("error", error));
                     emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
@@ -87,7 +94,7 @@ public class ExecutionQueue {
                 }
                 emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "working"));
                 emit(events, id, "TASK_STARTED", Map.of("input", t.get("input")));
-                return new Claimed(id, taskId, (UUID) t.get("workspace_id"), (String) t.get("slug"), (String) t.get("input"),
+                return new Claimed(id, taskId, workspaceId, (String) t.get("slug"), (String) t.get("input"),
                         config, secrets, null);
             });
         } catch (DuplicateKeyException e) {
