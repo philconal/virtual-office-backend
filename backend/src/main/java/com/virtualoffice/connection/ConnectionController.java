@@ -22,8 +22,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class ConnectionController {
     // Microsoft: token = client secret, kèm tenantId và clientId.
+    // fake = provider giả cho demo (chỉ khi APP_PEOPLE_FAKE=true): không cần token thật.
     record ConnectionIn(@NotBlank String kind, @NotBlank String name, @NotBlank String token, String tenantId,
-            String clientId) {
+            String clientId, Boolean fake) {
         ConnectionIn {
             name = name == null ? null : name.strip();
             token = token == null ? null : token.strip();
@@ -56,8 +57,9 @@ class ConnectionController {
     Map<String, UUID> create(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ConnectionIn in) {
         var cu = owner(jwt);
         if ("microsoft".equals(in.kind()))
-            return Map.of("id", connections.createMicrosoft(cu.workspaceId(), cu.userId(), in.name(), in.tenantId(),
-                    in.clientId(), in.token()));
+            return Map.of("id", Boolean.TRUE.equals(in.fake())
+                    ? connections.createFakeMicrosoft(cu.workspaceId(), cu.userId(), in.name())
+                    : connections.createMicrosoft(cu.workspaceId(), cu.userId(), in.name(), in.tenantId(), in.clientId(), in.token()));
         return Map.of("id", connections.create(cu.workspaceId(), cu.userId(), in.kind(), in.name(), in.token()));
     }
 

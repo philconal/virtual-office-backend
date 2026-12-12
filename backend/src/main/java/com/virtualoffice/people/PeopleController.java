@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -37,19 +38,23 @@ import org.springframework.web.server.ResponseStatusException;
 class PeopleController {
     record LinkIn(@NotNull UUID connectionId, @NotBlank @Email String email) { }
 
+    record FakeStatusIn(@NotBlank String availability, java.time.Instant busyUntil) { }
+
     private static final String COOKIE = "vo_consent";
     private static final String COOKIE_PATH = "/api/people/consent";
 
     private final People people;
+    private final PersonStatuses statuses;
     private final Workspaces workspaces;
     private final Permissions permissions;
     private final LoginRateLimiter limiter;
     private final String publicApiUrl;
     private final String webUrl;
 
-    PeopleController(People people, Workspaces workspaces, Permissions permissions, LoginRateLimiter limiter,
+    PeopleController(People people, PersonStatuses statuses, Workspaces workspaces, Permissions permissions, LoginRateLimiter limiter,
             @Value("${app.public-api-url:}") String publicApiUrl, @Value("${app.web-url:}") String webUrl) {
         this.people = people;
+        this.statuses = statuses;
         this.workspaces = workspaces;
         this.permissions = permissions;
         this.limiter = limiter;
@@ -84,6 +89,18 @@ class PeopleController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void unlink(@AuthenticationPrincipal Jwt jwt, @PathVariable String slug) {
         people.unlink(owner(jwt).workspaceId(), slug);
+    }
+
+    /** Trạng thái hiện tại của mọi người thật đã đồng ý; ai trong workspace cũng xem được (hiện trên văn phòng). */
+    @GetMapping("/api/people/status")
+    java.util.List<PersonStatuses.StatusView> statuses(@AuthenticationPrincipal Jwt jwt) {
+        return statuses.list(CurrentUser.from(jwt, workspaces).workspaceId());
+    }
+
+    @PutMapping("/api/agents/{slug}/person/fake-status")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void fakeStatus(@AuthenticationPrincipal Jwt jwt, @PathVariable String slug, @Valid @RequestBody FakeStatusIn in) {
+        people.setFakeStatus(owner(jwt).workspaceId(), slug, in.availability(), in.busyUntil());
     }
 
     // --- Công khai: trang đồng ý của chính người thật ---
