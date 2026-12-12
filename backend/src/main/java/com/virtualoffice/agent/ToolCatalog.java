@@ -31,7 +31,7 @@ public class ToolCatalog {
     }
 
     public Catalog of(UUID workspaceId) {
-        return new Catalog(BUILTIN, connections.list(workspaceId).stream().map(c -> new ConnectionTools(c.id(), c.name(), c.kind(),
+        return new Catalog(BUILTIN, connections.list(workspaceId).stream().filter(c -> c.kind().equals("github")).map(c -> new ConnectionTools(c.id(), c.name(), c.kind(),
                 connections.catalog(workspaceId, c.id()).stream()
                         .map(t -> new GithubGateway.ToolInfo(c.kind() + "." + t.name(), t.description(), t.readOnly())).toList())).toList());
     }

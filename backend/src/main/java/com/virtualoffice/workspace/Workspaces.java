@@ -1,5 +1,6 @@
 package com.virtualoffice.workspace;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -43,5 +44,9 @@ public class Workspaces {
         db.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')").params(id, userId).update();
         seed.seedAgents(id);
         return new Workspace(id, name, "owner");
+    }
+
+    public void setBudget(UUID id, BigDecimal usd) {
+        db.sql("UPDATE workspaces SET monthly_budget_usd = ? WHERE id = ?").params(usd, id).update();
     }
 }

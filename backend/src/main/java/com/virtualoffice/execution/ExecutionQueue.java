@@ -3,6 +3,7 @@ package com.virtualoffice.execution;
 import com.virtualoffice.connection.Connections;
 import com.virtualoffice.event.EventHub;
 import com.virtualoffice.event.OfficeEvent;
+import com.virtualoffice.usage.Usage;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -11,6 +12,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,14 +38,18 @@ public class ExecutionQueue {
     private static final Set<String> WORKER_TYPES = Set.of(
             "AGENT_MESSAGE", "AGENT_TOOL_STARTED", "AGENT_TOOL_COMPLETED", "TASK_COMPLETED", "TASK_FAILED", "TASK_CANCELLED");
 
+    private static final Logger log = LoggerFactory.getLogger(ExecutionQueue.class);
+
     private final JdbcClient db;
     private final TransactionTemplate tx;
     private final EventHub hub;
     private final JsonMapper json;
     private final Connections connections;
+    private final Usage usage;
 
-    ExecutionQueue(JdbcClient db, PlatformTransactionManager tm, EventHub hub, JsonMapper json, Connections connections) {
+    ExecutionQueue(JdbcClient db, PlatformTransactionManager tm, EventHub hub, JsonMapper json, Connections connections, Usage usage) {
         this.connections = connections;
+        this.usage = usage;
         this.db = db;
         this.tx = new TransactionTemplate(tm);
         this.hub = hub;
@@ -61,6 +68,11 @@ public class ExecutionQueue {
                           SELECT q.id FROM agent_executions q
                           WHERE q.status = 'queued' AND q.cancel_requested_at IS NULL
                             AND NOT EXISTS (SELECT 1 FROM agent_executions r WHERE r.agent_id = q.agent_id AND r.status IN ('running', 'waiting_approval'))
+                            AND NOT (q.attempts = 0 AND NOT EXISTS (SELECT 1 FROM agent_approvals p WHERE p.execution_id = q.id)
+                              AND q.config_snapshot->>'model' LIKE 'anthropic:%' AND EXISTS (
+                              SELECT 1 FROM tasks t JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = q.task_id
+                                AND w.monthly_budget_usd <= (SELECT coalesce(sum(u.cost_usd), 0) FROM usage_records u WHERE u.workspace_id = w.id
+                                  AND u.created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')))
                           ORDER BY q.created_at
                           FOR UPDATE SKIP LOCKED
                           LIMIT 1)
@@ -86,6 +98,8 @@ public class ExecutionQueue {
                     var found = connections.secrets(workspaceId, ids);
                     if (found.size() != ids.size()) throw new IllegalStateException("connection not found");
                     found.forEach((k, v) -> secrets.put(k.toString(), v));
+                    if (String.valueOf(config.get("model")).startsWith("anthropic:"))
+                        connections.anthropicKey(workspaceId).ifPresent(k -> secrets.put("anthropic", k));
                 } catch (RuntimeException e) {
                     String error = Set.of("cannot decrypt connection", "connection not found").contains(e.getMessage())
                             ? e.getMessage() : "invalid execution config";
@@ -131,11 +145,23 @@ public class ExecutionQueue {
                 String column = status.equals("completed") ? "result" : "error";
                 finish(executionId, List.of("running"), status, column, payload.get(column));
                 emit(events, executionId, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
+                if (payload.get("usage") != null) recordUsage(executionId, events.get(0).workspaceId(), payload.get("usage"));
             }
             return id;
         });
         publish(events);
         return eventId;
+    }
+
+    private void recordUsage(UUID executionId, UUID ws, Object raw) {
+        Usage.UsagePayload u;
+        try {
+            u = json.convertValue(raw, Usage.UsagePayload.class);
+        } catch (RuntimeException e) {
+            log.warn("Ignoring malformed usage for execution {}", executionId);
+            return;
+        }
+        usage.record(executionId, ws, u).ifPresent(p -> publishWorkspace(ws, "BUDGET_EXCEEDED", null, p));
     }
 
     @Scheduled(fixedDelay = 30_000)
