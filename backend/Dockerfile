@@ -2,7 +2,7 @@
 ARG KIT_IMAGE=ghcr.io/philconal/vo-kit:latest
 FROM --platform=linux/amd64 ${KIT_IMAGE} AS kit
 
-FROM maven:3.9-eclipse-temurin-21 AS build
+FROM maven:3.10.0-eclipse-temurin-27 AS build
 WORKDIR /src
 COPY pom.xml .
 COPY src src
