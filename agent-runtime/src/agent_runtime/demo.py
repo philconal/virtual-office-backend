@@ -1,25 +1,24 @@
-"""Demo mode (AGENT_DEMO=1): scripted agents that need no API key or credits, but drive the office the same way.
+"""Demo mode (agent model "demo"): scripted agents that need no API key or credits, but drive the office the same way.
 
 Each DemoGraph streams the same LangGraph "updates" chunks a real agent would; the Coding Agent really reads
-README.md and the Assistant really delegates to the Coding Agent, so desks, events and the panel all move.
+README.md, so desks, events and the panel all move.
 """
 import asyncio
-from pathlib import Path
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from . import tools as files
+from agent_runtime import tools as files
 
-NOTE = "(demo: a scripted answer. Add API credits and run without AGENT_DEMO for real work.)"
+NOTE = "(demo: a scripted answer. Add API credits and switch the agent model for real work.)"
 
 
 class DemoGraph:
-    def __init__(self, agent_id: str, runner, root: Path, delay: float = 2.5):
-        self.agent_id, self.runner, self.root, self.delay = agent_id, runner, root, delay
+    def __init__(self, agent_slug: str, ctx, delay: float = 2.5):
+        self.agent_slug, self.ctx, self.delay = agent_slug, ctx, delay
 
     async def astream(self, inputs, config=None, stream_mode=None):
         task = inputs["messages"][-1][1]
-        step = getattr(self, f"_{self.agent_id}")
+        step = getattr(self, f"_{self.agent_slug}")
         async for chunk in step(task):
             yield chunk
             await asyncio.sleep(self.delay)  # long enough to watch the avatar walk and type
@@ -35,7 +34,7 @@ class DemoGraph:
 
     async def _coding(self, task):
         yield self._say("Let me look at the repository first.", "read_file", {"path": "README.md"})
-        readme = files.read_file(self.root, "README.md")
+        readme = files.read_file(self.ctx.workspace_root, "README.md")
         yield self._result("read_file", readme)
         lines = [l for l in readme.splitlines() if l.strip()][:3]
         yield self._say(f"README.md starts with:\n" + "\n".join(lines) + f"\n\n{NOTE}")
@@ -45,13 +44,3 @@ class DemoGraph:
             {"type": "text", "text": "Searching the web."},
             {"type": "server_tool_use", "id": "demo-s1", "name": "web_search", "input": {"query": task}}])]}}
         yield self._say(f"I would summarise the top sources on “{task}” here. {NOTE}")
-
-    async def _assistant(self, task):
-        yield self._say("I'll ask the Coding Agent to look into it.", "delegate",
-                        {"agent_id": "coding", "task": task})
-        try:
-            answer = await self.runner.run("coding", task)
-        except Exception as e:  # busy or failed: report it like the real delegate tool does
-            answer = f"Error: {e}"
-        yield self._result("delegate", answer)
-        yield self._say(f"Coding Agent reported back:\n{answer}")

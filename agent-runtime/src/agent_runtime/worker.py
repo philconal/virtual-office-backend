@@ -6,8 +6,13 @@ import signal
 import socket
 
 import httpx
+from pathlib import Path
 
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+from agent_runtime.agent import ConfigError, Ctx, build_agent
 from agent_runtime.backend import BackendClient, BackendUnavailable
+from agent_runtime.execute import run_execution
 
 log = logging.getLogger("worker")
 
@@ -103,18 +108,26 @@ class Worker:
                 p.cancel()
 
 
-async def _placeholder(claimed, lease):
-    await lease.event("TASK_FAILED", {"error": "no runner configured"})
-
-
-async def main(run=_placeholder):
+async def main():
     worker_id = f"{socket.gethostname()}-{os.getpid()}-{secrets.token_hex(3)}"
     client = BackendClient(os.environ["BACKEND_URL"], os.environ["INTERNAL_TOKEN"], worker_id)
+    root = Path(os.environ.get("WORKSPACE_ROOT", "."))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    await Worker(client, run, int(os.environ.get("WORKER_CONCURRENCY", "4"))).run_forever(stop)
+    async with AsyncPostgresSaver.from_conn_string(os.environ["DATABASE_URL"]) as saver:
+        await saver.setup()
+
+        async def run(claimed, lease):
+            try:
+                graph = build_agent(claimed.config, Ctx(root, client, claimed.execution_id, 0), saver)
+            except ConfigError as e:
+                await lease.event("TASK_FAILED", {"error": str(e)})
+                return
+            await run_execution(claimed, lease, graph)
+
+        await Worker(client, run, int(os.environ.get("WORKER_CONCURRENCY", "4"))).run_forever(stop)
 
 
 if __name__ == "__main__":
