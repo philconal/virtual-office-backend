@@ -1,13 +1,14 @@
 """Demo mode (agent model "demo"): scripted agents that need no API key or credits, but drive the office the same way.
 
 Each DemoGraph streams the same LangGraph "updates" chunks a real agent would; the Coding Agent really reads
-README.md, so desks, events and the panel all move.
+README.md and the Assistant really delegates to it, so desks, events and the panel all move.
 """
 import asyncio
 
 from langchain_core.messages import AIMessage, ToolMessage
 
 from agent_runtime import tools as files
+from agent_runtime.delegate import run_delegate
 
 NOTE = "(demo: a scripted answer. Add API credits and switch the agent model for real work.)"
 
@@ -44,3 +45,10 @@ class DemoGraph:
             {"type": "text", "text": "Searching the web."},
             {"type": "server_tool_use", "id": "demo-s1", "name": "web_search", "input": {"query": task}}])]}}
         yield self._say(f"I would summarise the top sources on “{task}” here. {NOTE}")
+
+    async def _assistant(self, task):
+        yield self._say("I'll ask the Coding Agent to look into it.", "delegate",
+                        {"agent_id": "coding", "task": task})
+        answer = await run_delegate(self.ctx, "coding", task)
+        yield self._result("delegate", answer)
+        yield self._say(f"Coding Agent reported back:\n{answer}")

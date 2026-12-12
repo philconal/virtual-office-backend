@@ -1,6 +1,10 @@
+import asyncio
 import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from langchain.chat_models import init_chat_model
 from langchain_core.tools import tool
@@ -8,6 +12,7 @@ from langgraph.prebuilt import create_react_agent
 
 from agent_runtime import tools as files
 from agent_runtime.backend import BackendClient
+from agent_runtime.delegate import run_delegate
 from agent_runtime.demo import DemoGraph
 
 WEB_SEARCH = {"type": "web_search_20260318", "name": "web_search", "max_uses": 5}
@@ -23,6 +28,8 @@ class Ctx:
     client: BackendClient
     execution_id: str
     depth: int
+    sleep: Callable = asyncio.sleep
+    clock: Callable = time.monotonic
 
 
 def _file_tools(root: Path):
@@ -42,6 +49,18 @@ def _file_tools(root: Path):
         return files.read_file(root, path)
 
     return {"list_dir": list_dir, "grep": grep, "read_file": read_file}
+
+
+def _delegate_tool(ctx: Ctx, delegates: list[str]):
+    if not delegates:
+        raise ConfigError("tool delegate needs other agents in the workspace")
+
+    @tool
+    async def delegate(agent_id: Literal[*delegates], task: str) -> str:
+        """Give a self-contained sub-task to a teammate and wait for their result."""
+        return await run_delegate(ctx, agent_id, task)
+
+    return delegate
 
 
 def _tool_names(config: dict) -> list[str]:
@@ -74,7 +93,7 @@ def build_agent(config: dict, ctx: Ctx, checkpointer):
                 raise ConfigError("tool web_search requires an anthropic model")
             chosen.append(WEB_SEARCH)
         elif name == "delegate":
-            raise ConfigError("tool delegate is not available yet")
+            chosen.append(_delegate_tool(ctx, config.get("delegates") or []))
         else:
             raise ConfigError(f"unknown tool {name}")
     return create_react_agent(model, chosen, prompt=config.get("systemPrompt"), checkpointer=checkpointer)
