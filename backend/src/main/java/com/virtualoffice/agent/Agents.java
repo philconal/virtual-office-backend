@@ -29,7 +29,7 @@ public class Agents {
 
     public record ToolsView(String id, int version, List<ToolConfig> tools) { }
 
-    private static final Set<String> BUILTINS = Set.of("list_dir", "grep", "read_file", "web_search", "delegate");
+    private static final Set<String> BUILTINS = ToolCatalog.BUILTIN.stream().map(ToolCatalog.Builtin::name).collect(java.util.stream.Collectors.toSet());
 
     private final JdbcClient db;
     private final Connections connections;
