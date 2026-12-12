@@ -7,6 +7,7 @@ import com.jayway.jsonpath.JsonPath;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import org.junit.jupiter.api.AfterEach;
@@ -21,6 +22,7 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 class AgentAdminApiTest extends IntegrationTest {
     @BeforeEach @AfterEach void reset() {
         db.sql("DELETE FROM workspace_events").update();
+        db.sql("DELETE FROM connections").update();
         db.sql("DELETE FROM agents WHERE slug NOT IN ('assistant', 'coding', 'research')").update();
         db.sql("DELETE FROM tasks").update();
     }
@@ -161,5 +163,65 @@ class AgentAdminApiTest extends IntegrationTest {
                 .containsExactly("AGENT_CREATED", "AGENT_DELETED");
         var again = create(body("Doc"));
         assertThat(JsonPath.<String>read(again.getBody(), "$.id")).isEqualTo("doc-2");
+    }
+
+    @Test void archiveBlockedByQueuedTask() {
+        create(body("Doc"));
+        post("/api/agents/doc/tasks", Map.of("text", "go"), login());
+        assertThat(delete("doc").getStatusCode().value()).isEqualTo(409);
+        assertThat(get("/api/agents/doc", login()).getStatusCode().value()).isEqualTo(200);
+    }
+
+    @Test void archivedAgentFreesConnection() {
+        UUID ws = db.sql("SELECT id FROM workspaces ORDER BY created_at LIMIT 1").query(UUID.class).single();
+        UUID c = db.sql("INSERT INTO connections (workspace_id, kind, name, credentials, tool_catalog) VALUES (?, 'github', 'c', ?, CAST(? AS jsonb)) RETURNING id")
+                .params(ws, new byte[40], "[{\"name\":\"get_file_contents\",\"description\":\"r\",\"readOnly\":true}]").query(UUID.class).single();
+        var m = body("Doc");
+        m.put("tools", List.of(Map.of("name", "github.get_file_contents", "connection", c.toString())));
+        assertThat(create(m).getStatusCode().value()).isEqualTo(201);
+        assertThat(http().delete().uri("/api/connections/" + c).headers(h -> h.setBearerAuth(login())).retrieve().toEntity(String.class)
+                .getStatusCode().value()).isEqualTo(409);
+        assertThat(delete("doc").getStatusCode().value()).isEqualTo(204);
+        assertThat(http().delete().uri("/api/connections/" + c).headers(h -> h.setBearerAuth(login())).retrieve().toEntity(String.class)
+                .getStatusCode().value()).isEqualTo(204);
+    }
+
+    @Test void toolErrorsAreRoutedToToolsField() {
+        var m = body("Doc");
+        m.put("tools", List.of(Map.of("name", "bogus")));
+        var res = create(m);
+        assertThat(res.getStatusCode().value()).isEqualTo(400);
+        assertThat(error(res)).startsWith("tools: ").contains("bogus");
+    }
+
+    @Test void deskSeatRaceIsNot500() throws Exception {
+        String token = login();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(6);
+        try {
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<Integer>>();
+            for (int i = 0; i < 6; i++) {
+                var m = body("Racer " + i);
+                futures.add(pool.submit(() -> post("/api/agents", m, token).getStatusCode().value()));
+            }
+            var codes = new java.util.ArrayList<Integer>();
+            for (var f : futures) codes.add(f.get());
+            assertThat(codes).containsOnly(201, 400);
+            assertThat(codes.stream().filter(c -> c == 201).count()).isEqualTo(1);
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test void delegateNeedsAnotherActiveAgent() {
+        db.sql("UPDATE agents SET archived_at = now() WHERE slug IN ('assistant', 'coding', 'research')").update();
+        try {
+            var m = body("Boss");
+            m.put("tools", List.of(Map.of("name", "delegate")));
+            var res = create(m);
+            assertThat(res.getStatusCode().value()).isEqualTo(400);
+            assertThat(error(res)).startsWith("tools: ").contains("delegate");
+        } finally {
+            db.sql("UPDATE agents SET archived_at = NULL WHERE slug IN ('assistant', 'coding', 'research')").update();
+        }
     }
 }

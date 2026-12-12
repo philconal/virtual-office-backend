@@ -71,7 +71,7 @@ public class Connections {
     public void delete(UUID workspaceId, UUID id) {
         int n = db.sql("""
                 DELETE FROM connections c WHERE c.id = :i AND c.workspace_id = :w
-                  AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.workspace_id = c.workspace_id
+                  AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.workspace_id = c.workspace_id AND a.archived_at IS NULL
                     AND a.tools @> jsonb_build_array(jsonb_build_object('connection', CAST(:i AS text))))""")
                 .param("i", id).param("w", workspaceId).update();
         if (n > 0) return;

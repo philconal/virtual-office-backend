@@ -58,6 +58,8 @@ public class Tasks {
     private UUID insert(UUID workspaceId, UUID userId, UUID parentTaskId, String slug, String text) {
         var agent = agents.find(workspaceId, slug)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
+        db.sql("SELECT id FROM agents WHERE id = ? AND archived_at IS NULL FOR SHARE").param(agent.id()).query(UUID.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
         UUID taskId = db.sql("INSERT INTO tasks (workspace_id, agent_id, created_by, parent_task_id, input) VALUES (?, ?, ?, ?, ?) RETURNING id")
                 .params(workspaceId, agent.id(), userId, parentTaskId, text).query(UUID.class).single();
         db.sql("""

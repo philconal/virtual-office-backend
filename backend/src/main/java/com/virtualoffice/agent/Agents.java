@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -29,7 +30,7 @@ public class Agents {
 
     public record ToolsView(String id, int version, List<ToolConfig> tools) { }
 
-    private static final Set<String> BUILTINS = ToolCatalog.BUILTIN.stream().map(ToolCatalog.Builtin::name).collect(java.util.stream.Collectors.toSet());
+    private static final Set<String> BUILTINS = ToolCatalog.BUILTIN.stream().map(ToolCatalog.Builtin::name).collect(Collectors.toSet());
 
     private final JdbcClient db;
     private final Connections connections;

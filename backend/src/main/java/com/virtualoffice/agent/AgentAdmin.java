@@ -88,9 +88,11 @@ public class AgentAdmin {
     public void archive(UUID ws, String slug) {
         var a = db.sql("SELECT id FROM agents WHERE workspace_id = ? AND slug = ? AND archived_at IS NULL FOR UPDATE")
                 .params(ws, slug).query(UUID.class).optional().orElseThrow(() -> notFound(slug));
-        if (!agents.view(ws, slug).status().equals("idle"))
+        boolean busy = db.sql("SELECT EXISTS (SELECT 1 FROM agent_executions WHERE agent_id = ? AND status IN ('queued', 'running', 'waiting_approval'))")
+                .param(a).query(Boolean.class).single();
+        if (busy)
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Agent đang làm việc, chưa thể xoá");
-        db.sql("UPDATE agents SET archived_at = now(), desk_seat = NULL WHERE id = ?").param(a).update();
+        db.sql("UPDATE agents SET archived_at = now() WHERE id = ?").param(a).update();
         queue.publishWorkspace(ws, "AGENT_DELETED", slug, Map.of());
     }
 
@@ -124,7 +126,12 @@ public class AgentAdmin {
                     .params(ws, seat, self, self).query(Boolean.class).single();
             field(!used, "deskSeat", "deskSeat: bàn " + seat + " đã có agent khác");
         }
-        var tools = agents.validateTools(ws, in.tools() == null ? List.of() : in.tools());
+        List<Agents.ToolConfig> tools;
+        try {
+            tools = agents.validateTools(ws, in.tools() == null ? List.of() : in.tools());
+        } catch (ResponseStatusException e) {
+            throw new ResponseStatusException(e.getStatusCode(), "tools: " + e.getReason());
+        }
         for (var t : tools) {
             field(!t.name().equals("web_search") || model.startsWith("anthropic:"), "tools", "tools: web_search chỉ dùng được với model anthropic");
             if (t.name().equals("delegate")) {
