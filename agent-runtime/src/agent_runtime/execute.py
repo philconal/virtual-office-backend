@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 
@@ -98,7 +99,7 @@ async def run_execution(claimed, lease, graph) -> None:
             if asked:
                 if not lease.lost.is_set() and await lease.client.request_approval(
                         claimed.execution_id, public_name(asked["tool"]), asked["args"]) is None:
-                    await lease.event("TASK_CANCELLED", {})
+                    await lease.event("TASK_CANCELLED", await _with_usage(claimed, graph, {}))
                 return
             await lease.event("TASK_COMPLETED", await _with_usage(claimed, graph, {"result": result}))
         except BackendUnavailable:
@@ -112,3 +113,7 @@ async def run_execution(claimed, lease, graph) -> None:
             await lease.event("TASK_FAILED", await _with_usage(claimed, graph, {"error": describe(e)}))
     except BackendUnavailable:
         log.exception("execution %s: backend unavailable, leaving it to the sweeper", claimed.execution_id)
+    except asyncio.CancelledError:
+        if lease.cancelled:
+            lease.cancel_payload = await _with_usage(claimed, graph, {})
+        raise

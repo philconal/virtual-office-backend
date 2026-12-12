@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
@@ -8,7 +10,7 @@ from agent_runtime import agent
 from agent_runtime.agent import ConfigError
 from agent_runtime.backend import Claimed
 from agent_runtime.execute import run_execution
-from agent_runtime.worker import Lease
+from agent_runtime.worker import Lease, Worker, make_run
 from test_execute import Client, FakeModel
 
 
@@ -58,3 +60,40 @@ def test_env_key_only_when_allowed(tmp_path, monkeypatch):
     monkeypatch.delenv("ALLOW_ENV_ANTHROPIC_KEY")
     agent._model("anthropic:claude-x", None, {"anthropic": {"kind": "anthropic", "token": "sk-ws"}})
     assert seen["api_key"] == "sk-ws"
+
+
+async def test_missing_key_fails_task_when_env_not_allowed(tmp_path, monkeypatch):
+    monkeypatch.delenv("ALLOW_ENV_ANTHROPIC_KEY", raising=False)
+    client = Client()
+    claimed = Claimed("e1", "t1", "w", "claude", "go", {"model": "anthropic:claude-x", "tools": []})
+    await make_run(tmp_path, client, None)(claimed, Lease(client, "e1"))
+    assert client.events == [("TASK_FAILED", {"error": "Workspace chưa có API key Anthropic"})]
+
+
+async def test_usage_sent_with_task_cancelled():
+    entered = asyncio.Event()
+
+    @tool
+    async def hang() -> str:
+        """Hang."""
+        entered.set()
+        await asyncio.Event().wait()
+
+    client = Client()
+    client.heartbeat = lambda execution_id: asyncio.Event().wait()
+    graph = create_react_agent(FakeModel(messages=iter([
+        AIMessage(content="", tool_calls=[{"name": "hang", "args": {}, "id": "1"}], usage_metadata=usage(70, 7)),
+    ])), [hang], checkpointer=InMemorySaver())
+    leases = []
+
+    async def run(claimed, lease):
+        leases.append(lease)
+        await run_execution(claimed, lease, graph)
+
+    claimed = Claimed("e1", "t1", "w", "claude", "go", {"model": "anthropic:claude-x"})
+    job = asyncio.create_task(Worker(client, run)._job(claimed))
+    await asyncio.wait_for(entered.wait(), 2)
+    leases[0].cancel()
+    await job
+    assert client.events[-1] == ("TASK_CANCELLED", {"usage": {
+        "model": "anthropic:claude-x", "inputTokens": 70, "outputTokens": 7, "cacheReadTokens": 0}})

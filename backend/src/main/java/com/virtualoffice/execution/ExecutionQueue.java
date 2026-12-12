@@ -39,7 +39,6 @@ public class ExecutionQueue {
             "AGENT_MESSAGE", "AGENT_TOOL_STARTED", "AGENT_TOOL_COMPLETED", "TASK_COMPLETED", "TASK_FAILED", "TASK_CANCELLED");
 
     private static final Logger log = LoggerFactory.getLogger(ExecutionQueue.class);
-    static final String NO_ANTHROPIC_KEY = "Workspace chưa có API key Anthropic";
 
     private final JdbcClient db;
     private final TransactionTemplate tx;
@@ -69,7 +68,8 @@ public class ExecutionQueue {
                           SELECT q.id FROM agent_executions q
                           WHERE q.status = 'queued' AND q.cancel_requested_at IS NULL
                             AND NOT EXISTS (SELECT 1 FROM agent_executions r WHERE r.agent_id = q.agent_id AND r.status IN ('running', 'waiting_approval'))
-                            AND NOT (q.config_snapshot->>'model' LIKE 'anthropic:%' AND EXISTS (
+                            AND NOT (q.attempts = 0 AND NOT EXISTS (SELECT 1 FROM agent_approvals p WHERE p.execution_id = q.id)
+                              AND q.config_snapshot->>'model' LIKE 'anthropic:%' AND EXISTS (
                               SELECT 1 FROM tasks t JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = q.task_id
                                 AND w.monthly_budget_usd <= (SELECT coalesce(sum(u.cost_usd), 0) FROM usage_records u WHERE u.workspace_id = w.id
                                   AND u.created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')))
@@ -99,9 +99,9 @@ public class ExecutionQueue {
                     if (found.size() != ids.size()) throw new IllegalStateException("connection not found");
                     found.forEach((k, v) -> secrets.put(k.toString(), v));
                     if (String.valueOf(config.get("model")).startsWith("anthropic:"))
-                        secrets.put("anthropic", connections.anthropicKey(workspaceId).orElseThrow(() -> new IllegalStateException(NO_ANTHROPIC_KEY)));
+                        connections.anthropicKey(workspaceId).ifPresent(k -> secrets.put("anthropic", k));
                 } catch (RuntimeException e) {
-                    String error = Set.of("cannot decrypt connection", "connection not found", NO_ANTHROPIC_KEY).contains(e.getMessage())
+                    String error = Set.of("cannot decrypt connection", "connection not found").contains(e.getMessage())
                             ? e.getMessage() : "invalid execution config";
                     finish(id, List.of("running"), "failed", "error", error);
                     emit(events, id, "TASK_FAILED", Map.of("error", error));

@@ -53,14 +53,16 @@ public class Usage {
         var to = month.plusMonths(1).atDay(1).atStartOfDay().atOffset(ZoneOffset.UTC);
         var byAgent = new LinkedHashMap<String, BigDecimal>();
         var byModel = new LinkedHashMap<String, BigDecimal>();
-        String range = "FROM usage_records u WHERE u.workspace_id = :w AND u.created_at >= :from AND u.created_at < :to";
         db.sql("""
                 SELECT a.slug AS k, sum(u.cost_usd)::numeric(10,4) AS c
                 FROM usage_records u JOIN agent_executions e ON e.id = u.execution_id JOIN agents a ON a.id = e.agent_id
                 WHERE u.workspace_id = :w AND u.created_at >= :from AND u.created_at < :to GROUP BY a.slug ORDER BY c DESC, k""")
                 .param("w", ws).param("from", from).param("to", to)
                 .query((rs, i) -> byAgent.put(rs.getString("k"), rs.getBigDecimal("c"))).list();
-        db.sql("SELECT u.model AS k, sum(u.cost_usd)::numeric(10,4) AS c " + range + " GROUP BY u.model ORDER BY c DESC, k")
+        db.sql("""
+                SELECT u.model AS k, sum(u.cost_usd)::numeric(10,4) AS c
+                FROM usage_records u
+                WHERE u.workspace_id = :w AND u.created_at >= :from AND u.created_at < :to GROUP BY u.model ORDER BY c DESC, k""")
                 .param("w", ws).param("from", from).param("to", to)
                 .query((rs, i) -> byModel.put(rs.getString("k"), rs.getBigDecimal("c"))).list();
         BigDecimal total = byModel.values().stream().reduce(BigDecimal.ZERO.setScale(4), BigDecimal::add);

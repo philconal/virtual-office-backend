@@ -26,6 +26,7 @@ class Lease:
         self.execution_id = execution_id
         self.lost = asyncio.Event()
         self.cancelled = False
+        self.cancel_payload = {}
         self.task = None
 
     def lose(self):
@@ -89,7 +90,7 @@ class Worker:
             except asyncio.CancelledError:
                 if not lease.cancelled:
                     raise
-                await lease.event("TASK_CANCELLED", {})
+                await lease.event("TASK_CANCELLED", lease.cancel_payload)
         except Exception:
             log.exception("execution %s crashed", claimed.execution_id)
         finally:

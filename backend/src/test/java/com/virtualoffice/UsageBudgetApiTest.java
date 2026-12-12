@@ -115,11 +115,53 @@ class UsageBudgetApiTest extends IntegrationTest {
         assertThat(JsonPath.<String>read(res.getBody(), "$.connections.anthropic.kind")).isEqualTo("anthropic");
     }
 
-    @Test void missingKeyFailsTask() {
+    @Test void claimWithoutKeyLeavesItToTheWorker() {
         UUID task = tasks.create(ws, user, "claude", "hi");
-        assertThat(claim().getStatusCode().value()).isEqualTo(204);
-        assertThat(db.sql("SELECT status || ':' || error FROM tasks WHERE id = ?").param(task).query(String.class).single())
-                .isEqualTo("failed:Workspace chưa có API key Anthropic");
+        var res = claim();
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(JsonPath.<Map<String, Object>>read(res.getBody(), "$.connections")).doesNotContainKey("anthropic");
+        assertThat(db.sql("SELECT status FROM tasks WHERE id = ?").param(task).query(String.class).single()).isEqualTo("running");
+    }
+
+    @Test void secretsAreMaskedInToString() {
+        var secret = new com.virtualoffice.connection.Connections.Secret("anthropic", "sk-ant-ok-secret");
+        assertThat(secret.toString()).doesNotContain("sk-ant");
+        var claimed = new ExecutionQueue.Claimed(UUID.randomUUID(), UUID.randomUUID(), ws, "a", "i", Map.of(), Map.of("anthropic", secret), null);
+        assertThat(claimed.toString()).doesNotContain("sk-ant");
+    }
+
+    @Test void cancelledTaskIsBilled() {
+        addKey("sk-ant-ok", login());
+        tasks.create(ws, user, "claude", "hi");
+        UUID exec = claimedId();
+        postInternal("/internal/executions/" + exec + "/events", Map.of("workerId", "w1", "type", "TASK_CANCELLED",
+                "payload", Map.of("usage", Map.of("model", "anthropic:claude-test", "inputTokens", 1_000_000, "outputTokens", 0, "cacheReadTokens", 0))));
+        assertThat(cost(exec)).isEqualByComparingTo("3.0000");
+    }
+
+    @Test void requeuedAfterLostWorkerRunsWhenOverBudget() {
+        addKey("sk-ant-ok", login());
+        tasks.create(ws, user, "claude", "hi");
+        UUID exec = claimedId();
+        db.sql("UPDATE workspaces SET monthly_budget_usd = 0 WHERE id = ?").param(ws).update();
+        db.sql("UPDATE agent_executions SET claimed_at = now() - interval '10 minutes' WHERE id = ?").param(exec).update();
+        queue.sweepExpiredLeases();
+        assertThat(claimedId()).isEqualTo(exec);
+    }
+
+    @Test void approvedTaskResumesWhenOverBudget() {
+        String token = login();
+        addKey("sk-ant-ok", token);
+        tasks.create(ws, user, "claude", "hi");
+        UUID exec = claimedId();
+        UUID approval = UUID.fromString(JsonPath.read(postInternal("/internal/executions/" + exec + "/approvals",
+                Map.of("workerId", "w1", "tool", "github.x", "args", Map.of())).getBody(), "$.approvalId"));
+        db.sql("UPDATE workspaces SET monthly_budget_usd = 0 WHERE id = ?").param(ws).update();
+        assertThat(post("/api/approvals/" + approval, Map.of("decision", "approve"), token).getStatusCode().is2xxSuccessful()).isTrue();
+        var res = claim();
+        assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(res.getBody(), "$.executionId")).isEqualTo(exec.toString());
+        assertThat(JsonPath.<String>read(res.getBody(), "$.resume.decision")).isEqualTo("approve");
     }
 
     @Test void usageRecordedWithCost() {
@@ -197,7 +239,7 @@ class UsageBudgetApiTest extends IntegrationTest {
         complete(claimedId(), "anthropic:claude-test", 1_000_000, 0);
         tasks.create(ws, user, "coding", "b");
         complete(claimedId(), "ollama:qwen3", 500, 500);
-        var res = get("/api/usage?month=" + java.time.YearMonth.now(), token);
+        var res = get("/api/usage?month=" + java.time.YearMonth.now(java.time.ZoneOffset.UTC), token);
         assertThat(res.getStatusCode().value()).isEqualTo(200);
         assertThat(JsonPath.<Double>read(res.getBody(), "$.totalUsd")).isEqualTo(3.0);
         assertThat(JsonPath.<Double>read(res.getBody(), "$.budgetUsd")).isEqualTo(20.0);

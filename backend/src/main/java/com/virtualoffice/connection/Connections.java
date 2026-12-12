@@ -24,7 +24,12 @@ public class Connections {
     public record ConnectionView(UUID id, String kind, String name, Map<String, Object> meta, int toolCount,
             OffsetDateTime createdAt) { }
 
-    public record Secret(String kind, String token) { }
+    public record Secret(String kind, String token) {
+        @Override
+        public String toString() {
+            return "Secret[kind=" + kind + ", token=***]";
+        }
+    }
 
     private static final Logger log = LoggerFactory.getLogger(Connections.class);
 
