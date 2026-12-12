@@ -145,8 +145,9 @@ Bật một lần, ở **mỗi repo deploy** (`virtual-office-backend`, `virtual
 - Service `backup` chạy `pg_dump -Fc` lúc 03:00 theo `TZ` (mặc định `Asia/Ho_Chi_Minh`) vào `deploy/backups/` của bản clone backend: `daily-*.dump` giữ 7 ngày, `weekly-*.dump` (bản chủ nhật) giữ 28 ngày.
 - Sao lưu ngay: `dc exec backup /backup.sh now`.
 - Sao chép ra ngoài VPS (nên đặt cron trên máy khác): `rsync -a vps:/path/to/deploy/backups/ ./vo-backups/` hoặc `scp`. Image backup không có S3 client.
-- Khôi phục: `./restore.sh backups/daily-YYYYMMDD-HHMMSS.dump`. Script dừng backend và worker, `pg_restore --clean --if-exists`, khởi động lại. Dữ liệu sau thời điểm dump sẽ mất.
-- Khôi phục vào Postgres trống: `dc up -d postgres`, rồi chạy `restore.sh` như trên.
+- Khôi phục: `./restore.sh backups/daily-YYYYMMDD-HHMMSS.dump`. Script dừng backend và worker, `pg_restore --clean --if-exists` trong một transaction, rồi bật lại backend và worker (kể cả khi restore lỗi). File dump hỏng thì DB giữ nguyên, script thoát mã khác 0. Dữ liệu sau thời điểm dump sẽ mất.
+- Khôi phục trên VPS mới (chưa có `tags.env`): chạy `./deploy.sh all <sha>` trước (tạo schema và `tags.env`), rồi `./restore.sh <file>` (`--clean` ghi đè dữ liệu).
+- `backup.sh now` thoát mã 1 và in `backup failed` khi `pg_dump` lỗi; vòng lặp hằng ngày in cùng dòng đó vào log của service `backup` (`dc logs backup`).
 - Diễn tập định kỳ: chạy `backup.sh now`, đổi một dòng, `restore.sh`, kiểm tra dòng đó trở lại.
 
 ## Xoay vòng secret
