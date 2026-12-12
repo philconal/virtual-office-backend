@@ -8,6 +8,9 @@ app:
   internal-token: ${INTERNAL_TOKEN}
   admin-email: ${ADMIN_EMAIL:}
   admin-password: ${ADMIN_PASSWORD:}
+  master-key: ${MASTER_KEY}
+  github-api-url: ${GITHUB_API_URL:https://api.github.com}
+  github-mcp-url: ${GITHUB_MCP_URL:https://api.githubcopilot.com/mcp/}
 management:
   endpoints:
     web:

@@ -17,7 +17,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
         "app.jwt-secret=test-jwt-secret-0123456789abcdef0123456789",
         "app.internal-token=test-internal-token-0123456789abcdef0123",
         "app.admin-email=admin@example.com",
-        "app.admin-password=password123"})
+        "app.admin-password=password123",
+        "app.master-key=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="})
 @ImportTestcontainers(IntegrationTest.class)
 abstract class IntegrationTest {
     @ServiceConnection
