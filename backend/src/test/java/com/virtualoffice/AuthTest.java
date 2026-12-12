@@ -48,6 +48,21 @@ class AuthTest extends IntegrationTest {
         assertThat(get("/api/me", "garbage").getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
+    @Test void expiredTokenIs401() {
+        assertThat(get("/api/me", expiredToken()).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test void realErrorStatusesSurviveSecurity() {
+        var wrongType = http().post().uri("/internal/executions/claim")
+                .header("X-Internal-Token", "test-internal-token-0123456789abcdef0123")
+                .contentType(org.springframework.http.MediaType.TEXT_PLAIN).body("x").retrieve().toEntity(String.class);
+        assertThat(wrongType.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat((String) JsonPath.read(wrongType.getBody(), "$.error")).isNotBlank();
+        var missing = get("/api/nope", login());
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat((String) JsonPath.read(missing.getBody(), "$.error")).isNotBlank();
+    }
+
     @Test void meReturnsWorkspace() {
         var res = get("/api/me", login());
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.OK);

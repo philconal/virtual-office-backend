@@ -26,7 +26,7 @@ class ExecutionQueueTest extends IntegrationTest {
     }
 
     private UUID task(String slug, String text) {
-        UUID w = db.sql("SELECT id FROM workspaces LIMIT 1").query(UUID.class).single();
+        UUID w = db.sql("SELECT id FROM workspaces ORDER BY created_at LIMIT 1").query(UUID.class).single();
         UUID u = db.sql("SELECT id FROM users LIMIT 1").query(UUID.class).single();
         return tasks.create(w, u, slug, text);
     }

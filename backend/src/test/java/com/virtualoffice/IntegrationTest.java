@@ -49,6 +49,18 @@ abstract class IntegrationTest {
         return com.jayway.jsonpath.JsonPath.read(res.getBody(), "$.token");
     }
 
+    protected String expiredToken() {
+        var key = new javax.crypto.spec.SecretKeySpec(
+                "test-jwt-secret-0123456789abcdef0123456789".getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256");
+        var now = java.time.Instant.now();
+        var claims = org.springframework.security.oauth2.jwt.JwtClaimsSet.builder().subject(java.util.UUID.randomUUID().toString())
+                .issuedAt(now.minusSeconds(7200)).expiresAt(now.minusSeconds(3600)).build();
+        var params = org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+                org.springframework.security.oauth2.jwt.JwsHeader.with(org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(), claims);
+        return new org.springframework.security.oauth2.jwt.NimbusJwtEncoder(new com.nimbusds.jose.jwk.source.ImmutableSecret<>(key))
+                .encode(params).getTokenValue();
+    }
+
     private static void bearer(HttpHeaders h, String token) {
         if (token != null) h.setBearerAuth(token);
     }

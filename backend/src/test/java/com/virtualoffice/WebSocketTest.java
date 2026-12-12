@@ -74,6 +74,7 @@ class WebSocketTest extends IntegrationTest {
     @Test void rejectsMissingOrBadToken() {
         assertThatThrownBy(() -> connect(null)).isInstanceOf(ExecutionException.class);
         assertThatThrownBy(() -> connect("garbage")).isInstanceOf(ExecutionException.class);
+        assertThatThrownBy(() -> connect(expiredToken())).isInstanceOf(ExecutionException.class);
     }
 
     @Test void streamsClaimAndWorkerEvents() throws Exception {
