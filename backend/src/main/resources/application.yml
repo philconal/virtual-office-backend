@@ -12,6 +12,9 @@ app:
   trusted-proxies: ${APP_TRUSTED_PROXIES:}
   # origin của web khi web ở host khác, cách nhau dấu phẩy (https://office.example.com)
   cors-origins: ${APP_CORS_ORIGINS:}
+  # URL công khai của API và của web, dùng cho trang đồng ý người thật (redirect Microsoft và quay về web)
+  public-api-url: ${APP_PUBLIC_API_URL:}
+  web-url: ${APP_WEB_URL:}
   kit-dir: ${KIT_DIR:/app/kit}
   pricing:
     claude-opus-5-5: { input: 4, output: 20, cache-read: 0.20 }
