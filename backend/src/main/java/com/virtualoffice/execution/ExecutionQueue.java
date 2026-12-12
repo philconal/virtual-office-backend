@@ -17,6 +17,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.json.JsonMapper;
@@ -189,6 +191,22 @@ public class ExecutionQueue {
         out.add(new Stored((UUID) row.get("workspace_id"), new OfficeEvent(eventId, type, (String) row.get("slug"),
                 row.get("task_id").toString(), ((java.sql.Timestamp) row.get("created_at")).toInstant().toString(), payload)));
         return eventId;
+    }
+
+    public void publishWorkspace(UUID workspaceId, String type, String slug, Map<String, Object> payload) {
+        var row = db.sql("""
+                INSERT INTO workspace_events (workspace_id, type, agent_slug, payload) VALUES (:w, :t, :s, CAST(:p AS jsonb))
+                RETURNING id, created_at""")
+                .param("w", workspaceId).param("t", type).param("s", slug).param("p", json.writeValueAsString(payload)).query().singleRow();
+        var event = new OfficeEvent("w" + row.get("id"), type, slug, null,
+                ((java.sql.Timestamp) row.get("created_at")).toInstant().toString(), payload);
+        if (TransactionSynchronizationManager.isActualTransactionActive())
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() {
+                    hub.publish(workspaceId, event);
+                }
+            });
+        else hub.publish(workspaceId, event);
     }
 
     void publish(List<Stored> events) {

@@ -20,10 +20,10 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Repository
 public class Agents {
-    public record AgentView(String id, String name, String role, String avatar, String status) { }
+    public record AgentView(String id, String name, String role, String avatar, String status, String deskSeat, String avatarColor) { }
 
     public record AgentRow(UUID id, String slug, String name, String role, String avatar, String systemPrompt,
-            String model, BigDecimal temperature, String tools, int version) { }
+            String model, BigDecimal temperature, String tools, int version, String avatarColor, String deskSeat, int maxSteps) { }
 
     public record ToolConfig(String name, String approval, UUID connection) { }
 
@@ -44,6 +44,13 @@ public class Agents {
     @Transactional
     public ToolsView setTools(UUID workspaceId, String slug, List<ToolConfig> in) {
         var agent = find(workspaceId, slug).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
+        var out = validateTools(workspaceId, in);
+        int version = db.sql("UPDATE agents SET tools = CAST(:t AS jsonb), version = version + 1, updated_at = now() WHERE id = :i RETURNING version")
+                .param("t", json.writeValueAsString(out)).param("i", agent.id()).query(Integer.class).single();
+        return new ToolsView(slug, version, out);
+    }
+
+    public List<ToolConfig> validateTools(UUID workspaceId, List<ToolConfig> in) {
         var out = new ArrayList<ToolConfig>();
         var names = new HashSet<String>();
         for (var t : in) {
@@ -71,25 +78,33 @@ public class Agents {
             }
             out.add(new ToolConfig(t.name(), t.approval() != null ? t.approval() : readOnly ? "auto" : "ask", t.connection()));
         }
-        int version = db.sql("UPDATE agents SET tools = CAST(:t AS jsonb), version = version + 1, updated_at = now() WHERE id = :i RETURNING version")
-                .param("t", json.writeValueAsString(out)).param("i", agent.id()).query(Integer.class).single();
-        return new ToolsView(slug, version, out);
+        return out;
     }
 
     public List<AgentView> list(UUID workspaceId) {
+        return views(workspaceId, null);
+    }
+
+    public AgentView view(UUID workspaceId, String slug) {
+        return views(workspaceId, slug).get(0);
+    }
+
+    private List<AgentView> views(UUID workspaceId, String slug) {
         return db.sql("""
-                SELECT a.slug AS id, a.name, a.role, a.avatar,
+                SELECT a.slug AS id, a.name, a.role, a.avatar, a.desk_seat, a.avatar_color,
                   CASE WHEN EXISTS (SELECT 1 FROM agent_executions e WHERE e.agent_id = a.id AND e.status = 'running') THEN 'working'
                        WHEN EXISTS (SELECT 1 FROM agent_executions e WHERE e.agent_id = a.id AND e.status = 'waiting_approval') THEN 'waiting'
                        ELSE 'idle' END AS status
-                FROM agents a WHERE a.workspace_id = :w ORDER BY a.slug""")
-                .param("w", workspaceId).query(AgentView.class).list();
+                FROM agents a WHERE a.workspace_id = :w AND a.archived_at IS NULL AND (CAST(:s AS text) IS NULL OR a.slug = :s)
+                ORDER BY a.slug""")
+                .param("w", workspaceId).param("s", slug).query(AgentView.class).list();
     }
 
     public Optional<AgentRow> find(UUID workspaceId, String slug) {
         return db.sql("""
-                SELECT id, slug, name, role, avatar, system_prompt, model, temperature, tools::text AS tools, version
-                FROM agents WHERE workspace_id = :w AND slug = :s""")
+                SELECT id, slug, name, role, avatar, system_prompt, model, temperature, tools::text AS tools, version,
+                  avatar_color, desk_seat, max_steps
+                FROM agents WHERE workspace_id = :w AND slug = :s AND archived_at IS NULL""")
                 .param("w", workspaceId).param("s", slug).query(AgentRow.class).optional();
     }
 

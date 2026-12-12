@@ -63,9 +63,9 @@ public class Tasks {
         db.sql("""
                 INSERT INTO agent_executions (task_id, agent_id, config_snapshot)
                 SELECT :t, id, jsonb_build_object('name', name, 'systemPrompt', system_prompt, 'model', model,
-                  'temperature', temperature, 'tools', tools, 'version', version,
+                  'temperature', temperature, 'tools', tools, 'version', version, 'maxSteps', max_steps,
                   'delegates', (SELECT coalesce(jsonb_agg(o.slug ORDER BY o.slug), '[]') FROM agents o
-                                WHERE o.workspace_id = agents.workspace_id AND o.id <> agents.id))
+                                WHERE o.workspace_id = agents.workspace_id AND o.id <> agents.id AND o.archived_at IS NULL))
                 FROM agents WHERE id = :a""")
                 .param("t", taskId).param("a", agent.id()).update();
         return taskId;
