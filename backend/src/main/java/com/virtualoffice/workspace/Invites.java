@@ -26,19 +26,16 @@ public class Invites {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final JdbcClient db;
-    private final Members members;
     private final PasswordEncoder encoder;
     private final TokenService tokens;
 
-    Invites(JdbcClient db, Members members, PasswordEncoder encoder, TokenService tokens) {
+    Invites(JdbcClient db, PasswordEncoder encoder, TokenService tokens) {
         this.db = db;
-        this.members = members;
         this.encoder = encoder;
         this.tokens = tokens;
     }
 
     public String create(UUID ws, UUID inviterId, String email, String role) {
-        members.requireOwner(ws, inviterId);
         email = email.strip().toLowerCase();
         boolean already = db.sql("""
                 SELECT EXISTS (SELECT 1 FROM workspace_members m JOIN users u ON u.id = m.user_id

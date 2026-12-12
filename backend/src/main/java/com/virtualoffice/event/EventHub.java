@@ -49,6 +49,19 @@ public class EventHub extends TextWebSocketHandler {
         return d;
     }
 
+    public void disconnect(UUID workspaceId, UUID userId) {
+        var set = sessions.get(workspaceId);
+        if (set == null) return;
+        for (var d : set)
+            if (userId.equals(d.getAttributes().get("userId"))) {
+                remove(workspaceId, x -> x == d);
+                try {
+                    d.close(CloseStatus.POLICY_VIOLATION);
+                } catch (Exception ignored) {
+                }
+            }
+    }
+
     private void add(UUID workspaceId, ConcurrentWebSocketSessionDecorator d) {
         sessions.compute(workspaceId, (k, set) -> {
             if (set == null) set = ConcurrentHashMap.newKeySet();

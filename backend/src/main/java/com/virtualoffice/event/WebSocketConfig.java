@@ -35,11 +35,15 @@ class WebSocketConfig implements WebSocketConfigurer {
             public boolean beforeHandshake(ServerHttpRequest req, ServerHttpResponse res, WebSocketHandler h, Map<String, Object> attrs) {
                 try {
                     String token = UriComponentsBuilder.fromUri(req.getURI()).build().getQueryParams().getFirst("token");
-                    var workspace = workspaces.firstFor(UUID.fromString(decoder.decode(token).getSubject()));
+                    var userId = UUID.fromString(decoder.decode(token).getSubject());
+                    var workspace = workspaces.select(userId, UriComponentsBuilder.fromUri(req.getURI()).build().getQueryParams().getFirst("workspace"));
                     if (workspace.isPresent()) {
                         attrs.put("workspaceId", workspace.get().id());
+                        attrs.put("userId", userId);
                         return true;
                     }
+                    res.setStatusCode(HttpStatus.FORBIDDEN);
+                    return false;
                 } catch (RuntimeException ignored) {
                 }
                 res.setStatusCode(HttpStatus.UNAUTHORIZED);

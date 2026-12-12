@@ -22,16 +22,19 @@ class InviteController {
 
     private final Invites invites;
     private final Workspaces workspaces;
+    private final Permissions permissions;
 
-    InviteController(Invites invites, Workspaces workspaces) {
+    InviteController(Invites invites, Workspaces workspaces, Permissions permissions) {
         this.invites = invites;
         this.workspaces = workspaces;
+        this.permissions = permissions;
     }
 
     @PostMapping("/api/members/invites")
     @ResponseStatus(HttpStatus.CREATED)
     Map<String, String> create(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody InviteIn in) {
         var cu = CurrentUser.from(jwt, workspaces);
+        permissions.require(cu, Permissions.Action.MANAGE_MEMBERS);
         return Map.of("inviteUrl", invites.create(cu.workspaceId(), cu.userId(), in.email(), in.role()));
     }
 

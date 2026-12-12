@@ -60,6 +60,11 @@ public class SeedData implements ApplicationRunner {
                 email, encoder.encode(password), email.split("@")[0]);
         UUID ws = insert("INSERT INTO workspaces (name) VALUES (?) RETURNING id", "Văn phòng của tôi");
         db.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')").params(ws, user).update();
+        seedAgents(ws);
+        log.info("Seeded admin {} with workspace and {} agents", email, AGENTS.size());
+    }
+
+    public void seedAgents(UUID ws) {
         int seat = 0;
         for (Agent a : AGENTS) {
             String tools = "[" + String.join(",", a.tools().stream()
@@ -69,7 +74,6 @@ public class SeedData implements ApplicationRunner {
                     VALUES (?, ?, ?, ?, ?, ?, 'ollama:qwen3', 0.2, ?::jsonb, ?)""")
                     .params(ws, a.slug(), a.name(), a.role(), a.avatar(), a.prompt(), tools, "workspace-" + ++seat).update();
         }
-        log.info("Seeded admin {} with workspace and {} agents", email, AGENTS.size());
     }
 
     private UUID insert(String sql, Object... params) {

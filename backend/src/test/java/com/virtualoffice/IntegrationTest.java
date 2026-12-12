@@ -40,6 +40,14 @@ abstract class IntegrationTest {
         return http().post().uri(path).headers(h -> bearer(h, token)).body(body).retrieve().toEntity(String.class);
     }
 
+    protected ResponseEntity<String> exchange(org.springframework.http.HttpMethod method, String path, Object body, String token, Object workspace) {
+        var req = http().method(method).uri(path).headers(h -> {
+            bearer(h, token);
+            if (workspace != null) h.set("X-Workspace-Id", workspace.toString());
+        });
+        return (body == null ? req : req.body(body)).retrieve().toEntity(String.class);
+    }
+
     protected ResponseEntity<String> postInternal(String path, Object body) {
         return http().post().uri(path).header("X-Internal-Token", "test-internal-token-0123456789abcdef0123")
                 .body(body).retrieve().toEntity(String.class);

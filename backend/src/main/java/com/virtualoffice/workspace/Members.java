@@ -19,12 +19,6 @@ public class Members {
         this.db = db;
     }
 
-    public void requireOwner(UUID ws, UUID userId) {
-        boolean owner = db.sql("SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'owner')")
-                .params(ws, userId).query(Boolean.class).single();
-        if (!owner) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền thực hiện thao tác này");
-    }
-
     public List<Member> list(UUID ws) {
         return db.sql("""
                 SELECT u.id AS user_id, u.email, u.display_name, m.role, m.joined_at
@@ -33,8 +27,7 @@ public class Members {
     }
 
     @Transactional
-    public void changeRole(UUID ws, UUID actor, UUID userId, String role) {
-        requireOwner(ws, actor);
+    public void changeRole(UUID ws, UUID userId, String role) {
         if (!role.equals("owner") && !role.equals("member"))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "role phải là owner hoặc member");
         guardLastOwner(ws, userId, !role.equals("owner"));
@@ -42,8 +35,7 @@ public class Members {
     }
 
     @Transactional
-    public void remove(UUID ws, UUID actor, UUID userId) {
-        requireOwner(ws, actor);
+    public void remove(UUID ws, UUID userId) {
         guardLastOwner(ws, userId, true);
         db.sql("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?").params(ws, userId).update();
     }

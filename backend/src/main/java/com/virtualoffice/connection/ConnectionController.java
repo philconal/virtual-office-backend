@@ -1,6 +1,7 @@
 package com.virtualoffice.connection;
 
 import com.virtualoffice.auth.CurrentUser;
+import com.virtualoffice.workspace.Permissions;
 import com.virtualoffice.workspace.Workspaces;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -34,16 +35,24 @@ class ConnectionController {
 
     private final Connections connections;
     private final Workspaces workspaces;
+    private final Permissions permissions;
 
-    ConnectionController(Connections connections, Workspaces workspaces) {
+    ConnectionController(Connections connections, Workspaces workspaces, Permissions permissions) {
         this.connections = connections;
         this.workspaces = workspaces;
+        this.permissions = permissions;
+    }
+
+    private CurrentUser owner(Jwt jwt) {
+        var cu = CurrentUser.from(jwt, workspaces);
+        permissions.require(cu, Permissions.Action.MANAGE_CONNECTIONS);
+        return cu;
     }
 
     @PostMapping("/api/connections")
     @ResponseStatus(HttpStatus.CREATED)
     Map<String, UUID> create(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ConnectionIn in) {
-        var cu = CurrentUser.from(jwt, workspaces);
+        var cu = owner(jwt);
         return Map.of("id", connections.create(cu.workspaceId(), cu.userId(), in.kind(), in.name(), in.token()));
     }
 
@@ -55,12 +64,12 @@ class ConnectionController {
     @DeleteMapping("/api/connections/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void delete(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
-        connections.delete(CurrentUser.from(jwt, workspaces).workspaceId(), id);
+        connections.delete(owner(jwt).workspaceId(), id);
     }
 
     @PostMapping("/api/connections/{id}/refresh")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void refresh(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
-        connections.refresh(CurrentUser.from(jwt, workspaces).workspaceId(), id);
+        connections.refresh(owner(jwt).workspaceId(), id);
     }
 }

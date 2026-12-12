@@ -1,6 +1,7 @@
 package com.virtualoffice.execution;
 
 import com.virtualoffice.auth.CurrentUser;
+import com.virtualoffice.workspace.Permissions;
 import com.virtualoffice.workspace.Workspaces;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -24,10 +25,12 @@ class ApprovalController {
 
     private final Approvals approvals;
     private final Workspaces workspaces;
+    private final Permissions permissions;
 
-    ApprovalController(Approvals approvals, Workspaces workspaces) {
+    ApprovalController(Approvals approvals, Workspaces workspaces, Permissions permissions) {
         this.approvals = approvals;
         this.workspaces = workspaces;
+        this.permissions = permissions;
     }
 
     @GetMapping("/api/approvals")
@@ -39,6 +42,7 @@ class ApprovalController {
     @PostMapping("/api/approvals/{id}")
     Map<String, String> decide(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id, @Valid @RequestBody DecisionIn in) {
         var cu = CurrentUser.from(jwt, workspaces);
+        if (!permissions.canDecide(cu, id)) throw Permissions.denied();
         approvals.decide(cu.workspaceId(), cu.userId(), id, in.decision(), in.reason());
         return Map.of("approvalId", id.toString(), "decision", in.decision());
     }
