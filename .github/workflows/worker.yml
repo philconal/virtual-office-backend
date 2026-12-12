@@ -1,0 +1,49 @@
+name: worker
+
+on:
+  push:
+    paths: [agent-runtime/**, .github/workflows/worker.yml]
+  pull_request:
+    paths: [agent-runtime/**, .github/workflows/worker.yml]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-runtime
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+      - run: uv run pytest
+
+  image:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: agent-runtime
+          push: true
+          tags: |
+            ghcr.io/philconal/virtual-office-worker:${{ github.sha }}
+            ghcr.io/philconal/virtual-office-worker:latest
+
+  deploy:
+    needs: image
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_HOST != ''
+    uses: ./.github/workflows/deploy.yml
+    with:
+      service: worker
+    secrets: inherit
