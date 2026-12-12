@@ -76,6 +76,7 @@ class ApprovalApiTest extends IntegrationTest {
         assertThat(JsonPath.<String>read(requested, "$.args.body")).isEqualTo("ok");
         assertThat(JsonPath.<String>read(requested, "$.argsPreview")).isEqualTo("{\"body\":\"ok\"}");
         assertThat(JsonPath.<String>read(payload(exec, "AGENT_STATUS_CHANGED"), "$.status")).isEqualTo("waiting");
+        assertThat(db.sql("SELECT attempts FROM agent_executions WHERE id = ?").param(exec).query(Integer.class).single()).isEqualTo(0);
         assertThat(JsonPath.<List<String>>read(get("/api/agents", login()).getBody(), "$[?(@.id=='research')].status")).containsExactly("waiting");
     }
 
@@ -108,6 +109,8 @@ class ApprovalApiTest extends IntegrationTest {
         assertThat(JsonPath.<String>read(again.getBody(), "$.resume.approvalId")).isEqualTo(approval.toString());
         assertThat(JsonPath.<String>read(again.getBody(), "$.resume.decision")).isEqualTo("approve");
         assertThat(JsonPath.<Object>read(again.getBody(), "$.resume.reason")).isNull();
+        assertThat(eventTypes(exec).stream().filter(t -> t.equals("TASK_STARTED")).count()).isEqualTo(1);
+        assertThat(eventTypes(exec)).endsWith("APPROVAL_DECIDED", "AGENT_STATUS_CHANGED");
     }
 
     @Test void secondDecisionIs409() {
@@ -180,5 +183,20 @@ class ApprovalApiTest extends IntegrationTest {
         var second = postInternal("/internal/executions/claim", Map.of("workerId", "w3"));
         assertThat(second.getStatusCode().value()).isEqualTo(200);
         assertThat(JsonPath.<Object>read(second.getBody(), "$.resume")).isNull();
+    }
+
+    @Test void secondInterruptResumesWithSecondApproval() {
+        UUID exec = claimed("research", "w1");
+        UUID first = requested(exec);
+        decide(first, "approve", null, login());
+        var one = postInternal("/internal/executions/claim", Map.of("workerId", "w2"));
+        assertThat(JsonPath.<String>read(one.getBody(), "$.resume.approvalId")).isEqualTo(first.toString());
+        UUID second = UUID.fromString(JsonPath.read(request(exec, "w2", Map.of("body", "again")).getBody(), "$.approvalId"));
+        assertThat(second).isNotEqualTo(first);
+        decide(second, "reject", "no", login());
+        var two = postInternal("/internal/executions/claim", Map.of("workerId", "w3"));
+        assertThat(JsonPath.<String>read(two.getBody(), "$.resume.approvalId")).isEqualTo(second.toString());
+        assertThat(JsonPath.<String>read(two.getBody(), "$.resume.decision")).isEqualTo("reject");
+        assertThat(eventTypes(exec).stream().filter(t -> t.equals("TASK_STARTED")).count()).isEqualTo(1);
     }
 }

@@ -102,7 +102,7 @@ public class ExecutionQueue {
                                 rs.getString("status").equals("approved") ? "approve" : "reject", rs.getString("reason")))
                         .optional().orElse(null);
                 emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "working"));
-                emit(events, id, "TASK_STARTED", Map.of("input", t.get("input")));
+                if (resume == null) emit(events, id, "TASK_STARTED", Map.of("input", t.get("input")));
                 return new Claimed(id, taskId, workspaceId, (String) t.get("slug"), (String) t.get("input"),
                         config, secrets, resume);
             });

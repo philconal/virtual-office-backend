@@ -19,7 +19,8 @@ CREATE TABLE agent_approvals (
     reason text,
     decided_by uuid REFERENCES users ON DELETE SET NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    decided_at timestamptz
+    decided_at timestamptz,
+    resumed_at timestamptz
 );
 
 ALTER TABLE agent_executions DROP CONSTRAINT agent_executions_status_check;
@@ -28,5 +29,3 @@ ALTER TABLE agent_executions ADD CONSTRAINT agent_executions_status_check
 
 DROP INDEX one_running_per_agent;
 CREATE UNIQUE INDEX one_running_per_agent ON agent_executions (agent_id) WHERE status IN ('running', 'waiting_approval');
-
-ALTER TABLE agent_approvals ADD COLUMN resumed_at timestamptz;
