@@ -46,11 +46,54 @@ async def test_retries_then_raises():
     assert (await c.claim()).execution_id == "e1"
     assert sleeps == [2, 2]
 
+    attempts = []
+
     def down(req):
+        attempts.append(1)
         raise httpx.ConnectError("down")
 
     with pytest.raises(BackendUnavailable):
         await client(down).claim()
+    assert len(attempts) == 3
+
+
+async def test_read_timeout_and_500_are_not_retried_for_posts():
+    attempts = []
+
+    def slow(req):
+        attempts.append(1)
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(BackendUnavailable):
+        await client(slow).claim()
+    with pytest.raises(BackendUnavailable):
+        await client(lambda r: attempts.append(1) or httpx.Response(500)).event("e1", "X", {})
+    assert len(attempts) == 2
+
+
+async def test_non_409_4xx_raises_without_retry():
+    attempts = []
+
+    def handler(req):
+        attempts.append(1)
+        return httpx.Response(404)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await client(handler).heartbeat("e1")
+    assert len(attempts) == 1
+
+
+async def test_heartbeat_retries_read_timeout_with_short_timeout():
+    seen = []
+
+    def handler(req):
+        seen.append(req.extensions["timeout"]["read"])
+        if len(seen) < 3:
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(204)
+
+    assert await client(handler).heartbeat("e1") is True
+    assert seen == [10, 10, 10]
 
 
 async def test_event_strips_nul_and_409_is_false():

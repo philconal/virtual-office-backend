@@ -5,9 +5,13 @@ import secrets
 import signal
 import socket
 
+import httpx
+
 from agent_runtime.backend import BackendClient, BackendUnavailable
 
 log = logging.getLogger("worker")
+
+BACKOFF = (1, 2, 4, 8, 15)
 
 
 class Lease:
@@ -15,22 +19,29 @@ class Lease:
         self.client = client
         self.execution_id = execution_id
         self.lost = asyncio.Event()
+        self.task = None
+
+    def lose(self):
+        self.lost.set()
+        if self.task:
+            self.task.cancel()
 
     async def event(self, type, payload):
         if self.lost.is_set():
             return
         if not await self.client.event(self.execution_id, type, payload):
-            self.lost.set()
+            self.lose()
 
 
 class Worker:
-    def __init__(self, client, run, concurrency=4, heartbeat_s=30, idle_s=1, sleep=asyncio.sleep):
+    def __init__(self, client, run, concurrency=4, heartbeat_s=30, idle_s=1, sleep=asyncio.sleep, drain_s=30):
         self.client = client
         self.run = run
         self.concurrency = concurrency
         self.heartbeat_s = heartbeat_s
         self.idle_s = idle_s
         self.sleep = sleep
+        self.drain_s = drain_s
 
     async def _pause(self, seconds, stop):
         waiters = {asyncio.ensure_future(self.sleep(seconds)), asyncio.ensure_future(stop.wait())}
@@ -43,13 +54,19 @@ class Worker:
             await self.sleep(self.heartbeat_s)
             try:
                 if not await self.client.heartbeat(lease.execution_id):
-                    lease.lost.set()
+                    lease.lose()
                     return
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code < 500:
+                    lease.lose()
+                    return
+                log.warning("heartbeat failed for %s: %s", lease.execution_id, e)
             except BackendUnavailable:
                 log.warning("heartbeat failed for %s", lease.execution_id)
 
     async def _job(self, claimed):
         lease = Lease(self.client, claimed.execution_id)
+        lease.task = asyncio.current_task()
         beat = asyncio.create_task(self._heartbeats(lease))
         try:
             await self.run(claimed, lease)
@@ -60,7 +77,7 @@ class Worker:
 
     async def run_forever(self, stop):
         running = set()
-        delays = iter([1, 2, 4, 8])
+        failures = 0
         while not stop.is_set():
             if len(running) >= self.concurrency:
                 waiter = asyncio.ensure_future(stop.wait())
@@ -70,9 +87,10 @@ class Worker:
             try:
                 claimed = await self.client.claim()
             except BackendUnavailable:
-                await self._pause(next(delays, 15), stop)
+                await self._pause(BACKOFF[min(failures, len(BACKOFF) - 1)], stop)
+                failures += 1
                 continue
-            delays = iter([1, 2, 4, 8])
+            failures = 0
             if claimed is None:
                 await self._pause(self.idle_s, stop)
                 continue
@@ -80,7 +98,7 @@ class Worker:
             running.add(job)
             job.add_done_callback(running.discard)
         if running:
-            _, pending = await asyncio.wait(running, timeout=30)
+            _, pending = await asyncio.wait(running, timeout=self.drain_s)
             for p in pending:
                 p.cancel()
 

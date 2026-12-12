@@ -39,16 +39,20 @@ class BackendClient:
             timeout=30,
         )
 
-    async def _send(self, method, path, body=None):
+    async def _send(self, method, path, body=None, timeout=30, idempotent=False):
         for attempt in range(3):
             try:
-                r = await self.http.request(method, path, json=_clean(body) if body is not None else None)
+                r = await self.http.request(method, path, json=_clean(body), timeout=timeout)
+            except httpx.TransportError as e:
+                if not (idempotent or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))):
+                    raise BackendUnavailable(f"{method} {path}") from e
+            else:
                 if r.status_code < 500:
                     if r.status_code >= 400 and r.status_code != 409:
                         r.raise_for_status()
                     return r
-            except httpx.TransportError:
-                pass
+                if not (idempotent or r.status_code in (502, 503, 504)):
+                    raise BackendUnavailable(f"{method} {path} {r.status_code}")
             if attempt < 2:
                 await self.sleep(2)
         raise BackendUnavailable(f"{method} {path}")
@@ -61,7 +65,9 @@ class BackendClient:
         return Claimed(d["executionId"], d["taskId"], d["workspaceId"], d["agentId"], d["input"], d["config"])
 
     async def heartbeat(self, execution_id):
-        r = await self._send("POST", f"/internal/executions/{execution_id}/heartbeat", {"workerId": self.worker_id})
+        r = await self._send(
+            "POST", f"/internal/executions/{execution_id}/heartbeat", {"workerId": self.worker_id}, timeout=10, idempotent=True
+        )
         return r.status_code != 409
 
     async def event(self, execution_id, type, payload):
@@ -87,5 +93,5 @@ class BackendClient:
         return r.json()["taskId"]
 
     async def get_task(self, task_id):
-        r = await self._send("GET", f"/internal/tasks/{task_id}")
+        r = await self._send("GET", f"/internal/tasks/{task_id}", idempotent=True)
         return r.json()
