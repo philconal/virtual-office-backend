@@ -1,0 +1,50 @@
+package com.virtualoffice.task;
+
+import com.virtualoffice.auth.CurrentUser;
+import com.virtualoffice.workspace.Workspaces;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class TaskController {
+    record TaskIn(@NotBlank @Size(max = 20000) String text) {
+        TaskIn {
+            text = text == null ? null : text.strip();
+        }
+    }
+
+    private final Tasks tasks;
+    private final Workspaces workspaces;
+
+    TaskController(Tasks tasks, Workspaces workspaces) {
+        this.tasks = tasks;
+        this.workspaces = workspaces;
+    }
+
+    @PostMapping("/api/agents/{id}/tasks")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Map<String, UUID> create(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @Valid @RequestBody TaskIn in) {
+        var cu = CurrentUser.from(jwt, workspaces);
+        return Map.of("taskId", tasks.create(cu.workspaceId(), cu.userId(), id, in.text()));
+    }
+
+    @GetMapping("/api/tasks")
+    List<Tasks.TaskView> list(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String agent,
+            @RequestParam(defaultValue = "50") int limit) {
+        return tasks.list(CurrentUser.from(jwt, workspaces).workspaceId(), agent, Math.max(1, Math.min(limit, 200)));
+    }
+}
