@@ -3,6 +3,7 @@ package com.virtualoffice.task;
 import com.virtualoffice.agent.Agents;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -23,16 +24,48 @@ public class Tasks {
         this.agents = agents;
     }
 
+    public record Status(String status, String result, String error) { }
+
     @Transactional
     public UUID create(UUID workspaceId, UUID userId, String slug, String text) {
+        return insert(workspaceId, userId, null, slug, text);
+    }
+
+    @Transactional
+    public UUID createChild(UUID parentExecutionId, String workerId, String slug, String text) {
+        var row = db.sql("""
+                SELECT t.id, t.workspace_id, a.slug FROM agent_executions e
+                JOIN tasks t ON t.id = e.task_id JOIN agents a ON a.id = t.agent_id
+                WHERE e.id = ? AND e.status = 'running' AND e.worker_id = ?
+                FOR UPDATE OF e""")
+                .params(parentExecutionId, workerId).query().listOfRows();
+        if (row.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "parent execution is not running for this worker");
+        UUID parentTask = (UUID) row.get(0).get("id");
+        if (slug.equals(row.get(0).get("slug"))) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "cannot delegate to self");
+        int depth = db.sql("""
+                WITH RECURSIVE up AS (
+                  SELECT id, parent_task_id, 0 AS d FROM tasks WHERE id = ?
+                  UNION ALL SELECT t.id, t.parent_task_id, up.d + 1 FROM tasks t JOIN up ON t.id = up.parent_task_id)
+                SELECT max(d) FROM up""").param(parentTask).query(Integer.class).single();
+        if (depth >= 2) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "delegation depth limit is 2");
+        return insert((UUID) row.get(0).get("workspace_id"), null, parentTask, slug, text);
+    }
+
+    public Optional<Status> status(UUID taskId) {
+        return db.sql("SELECT status, result, error FROM tasks WHERE id = ?").param(taskId).query(Status.class).optional();
+    }
+
+    private UUID insert(UUID workspaceId, UUID userId, UUID parentTaskId, String slug, String text) {
         var agent = agents.find(workspaceId, slug)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
-        UUID taskId = db.sql("INSERT INTO tasks (workspace_id, agent_id, created_by, input) VALUES (?, ?, ?, ?) RETURNING id")
-                .params(workspaceId, agent.id(), userId, text).query(UUID.class).single();
+        UUID taskId = db.sql("INSERT INTO tasks (workspace_id, agent_id, created_by, parent_task_id, input) VALUES (?, ?, ?, ?, ?) RETURNING id")
+                .params(workspaceId, agent.id(), userId, parentTaskId, text).query(UUID.class).single();
         db.sql("""
                 INSERT INTO agent_executions (task_id, agent_id, config_snapshot)
                 SELECT :t, id, jsonb_build_object('name', name, 'systemPrompt', system_prompt, 'model', model,
-                  'temperature', temperature, 'tools', tools, 'version', version)
+                  'temperature', temperature, 'tools', tools, 'version', version,
+                  'delegates', (SELECT coalesce(jsonb_agg(o.slug ORDER BY o.slug), '[]') FROM agents o
+                                WHERE o.workspace_id = agents.workspace_id AND o.id <> agents.id))
                 FROM agents WHERE id = :a""")
                 .param("t", taskId).param("a", agent.id()).update();
         return taskId;
