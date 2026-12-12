@@ -137,3 +137,10 @@ async def test_retry_resumes_from_checkpoint():
     await run_execution(claimed(), Lease(client, "e1"), graph)
     assert client.events[-1] == ("TASK_COMPLETED", {"result": "final"})
     assert seen[-1].count("HumanMessage") == 1
+
+
+def test_describe_unwraps_single_member_groups():
+    from agent_runtime.execute import describe
+
+    err = httpx.HTTPStatusError("Client error '403 Forbidden' for url 'u'\nFor more", request=None, response=httpx.Response(403))
+    assert describe(ExceptionGroup("unhandled errors in a TaskGroup", [err])) == "Client error '403 Forbidden' for url 'u'"

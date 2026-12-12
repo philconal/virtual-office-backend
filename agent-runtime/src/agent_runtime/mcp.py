@@ -1,7 +1,7 @@
+import asyncio
 import os
 
 import httpx
-from langchain_core.tools import StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.types import interrupt
 
@@ -14,7 +14,7 @@ def model_name(name: str) -> str:
 
 
 def public_name(name: str) -> str:
-    return name.replace("github__", "github.", 1) if name.startswith("github__") else name
+    return name.replace("github__", "github.", 1)
 
 
 def is_unauthorized(e: BaseException) -> bool:
@@ -31,10 +31,13 @@ async def github_tools(token: str, wanted: dict[str, str], url: str = GITHUB_MCP
 
 
 def guarded(tool):
+    original = tool.coroutine or (lambda **args: asyncio.to_thread(tool.func, **args))
+
     async def run(**args):
         decision = interrupt({"tool": tool.name, "args": args})
         if not decision["approved"]:
-            return f"User rejected this action: {decision.get('reason') or 'no reason given'}"
-        return await tool.ainvoke(args)
+            msg = f"User rejected this action: {decision.get('reason') or 'no reason given'}"
+            return (msg, None) if tool.response_format == "content_and_artifact" else msg
+        return await original(**args)
 
-    return StructuredTool(name=tool.name, description=tool.description, args_schema=tool.args_schema, coroutine=run)
+    return tool.model_copy(update={"coroutine": run})

@@ -9,7 +9,8 @@ from starlette.responses import Response
 
 
 @asynccontextmanager
-async def fake_github(valid_token="good"):
+async def fake_github(state=None):
+    state = state or {"token": "good"}
     calls = []
     server = FastMCP("github", transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
 
@@ -25,12 +26,12 @@ async def fake_github(valid_token="good"):
 
     @server.tool()
     def delete_repo(name: str) -> str:
-        return "gone"
+        raise ValueError("not allowed")
 
     app = server.streamable_http_app()
 
     async def auth(request, call_next):
-        if request.headers.get("authorization") != f"Bearer {valid_token}":
+        if request.headers.get("authorization") != f"Bearer {state['token']}":
             return Response("bad credentials", status_code=401)
         return await call_next(request)
 

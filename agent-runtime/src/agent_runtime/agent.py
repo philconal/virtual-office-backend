@@ -109,12 +109,14 @@ async def build_agent(config: dict, ctx: Ctx, checkpointer):
         elif name == "web_search":
             if not spec.startswith("anthropic:"):
                 raise ConfigError("tool web_search requires an anthropic model")
+            if approval[name] == "ask":
+                raise ConfigError("tool web_search cannot require approval")
             chosen.append(WEB_SEARCH)
         elif name == "delegate":
             chosen.append(_delegate_tool(ctx, config.get("delegates") or []))
         else:
             raise ConfigError(f"unknown tool {name}")
-        if approval[name] == "ask" and not isinstance(chosen[-1], dict):
+        if approval[name] == "ask":
             chosen[-1] = guarded(chosen[-1])
     chosen += await _github(ctx, [e for e in entries if e["name"].startswith("github.")])
     return create_react_agent(model, chosen, prompt=config.get("systemPrompt"), checkpointer=checkpointer)

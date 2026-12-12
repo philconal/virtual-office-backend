@@ -12,8 +12,18 @@ log = logging.getLogger("execute")
 PREVIEW = 300
 
 
-def describe(e: Exception) -> str:
-    return UNAUTHORIZED if is_unauthorized(e) else str(e) or type(e).__name__
+def describe(e: BaseException) -> str:
+    while isinstance(e, BaseExceptionGroup) and len(e.exceptions) == 1:
+        e = e.exceptions[0]
+    if is_unauthorized(e):
+        return UNAUTHORIZED
+    return str(e).split("\n")[0] or type(e).__name__
+
+
+def _preview(content) -> str:
+    if isinstance(content, list):
+        content = "".join(b if isinstance(b, str) else b.get("text", "") for b in content)
+    return str(content)[:PREVIEW]
 
 
 def _text(msg: AIMessage) -> str:
@@ -31,16 +41,16 @@ def _tool_calls(msg: AIMessage) -> list[tuple[str, dict]]:
 
 
 async def _stream(claimed, lease, graph):
-    result, asked = "", None
+    result = ""
     cfg = {"configurable": {"thread_id": claimed.task_id}}
     state = await graph.aget_state(cfg)
-    if claimed.resume:
-        start = Command(resume={"approved": claimed.resume["decision"] == "approve", "reason": claimed.resume.get("reason")})
+    if claimed.resume and state.interrupts:
+        answer = {"approved": claimed.resume["decision"] == "approve", "reason": claimed.resume.get("reason")}
+        start = Command(resume={state.interrupts[0].id: answer})
     else:
         start = None if state.next else {"messages": [("user", claimed.input)]}
     async for update in graph.astream(start, cfg, stream_mode="updates"):
         if "__interrupt__" in update:
-            asked = update["__interrupt__"][0].value
             continue
         for node in update.values():
             for msg in (node or {}).get("messages", []):
@@ -54,8 +64,9 @@ async def _stream(claimed, lease, graph):
                         await lease.event("AGENT_TOOL_STARTED", {"tool": public_name(name), "args": args})
                 elif isinstance(msg, ToolMessage):
                     await lease.event("AGENT_TOOL_COMPLETED", {
-                        "tool": public_name(msg.name), "preview": str(msg.content)[:PREVIEW], "error": msg.status == "error"})
-    return result, asked
+                        "tool": public_name(msg.name), "preview": _preview(msg.content), "error": msg.status == "error"})
+    pending = (await graph.aget_state(cfg)).interrupts
+    return result, pending[0].value if pending else None
 
 
 async def run_execution(claimed, lease, graph) -> None:

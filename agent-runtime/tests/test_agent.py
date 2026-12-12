@@ -52,3 +52,10 @@ async def test_temperature_prompt_and_anthropic_web_search(tmp_path, monkeypatch
     assert seen["model"] == ("claude-x", {"model_provider": "anthropic", "temperature": 0.2})
     assert seen["prompt"] == "be brief" and seen["checkpointer"] == "saver"
     assert seen["tools"][0]["name"] == "web_search"
+
+
+async def test_web_search_cannot_require_approval(tmp_path):
+    cfg = config("anthropic:claude-x", ("web_search",))
+    cfg["tools"][0]["approval"] = "ask"
+    with pytest.raises(ConfigError, match="cannot require approval"):
+        await build_agent(cfg, ctx(tmp_path), None)
