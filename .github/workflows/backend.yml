@@ -46,8 +46,10 @@ jobs:
   deploy:
     needs: image
     if: github.ref == 'refs/heads/main' && vars.DEPLOY_HOST != ''
-    # deploy.yml của repo hạ tầng SSH vào VPS chạy deploy.sh; secrets deploy đặt ở environment production của repo này
+    # deploy.yml của repo hạ tầng SSH vào VPS chạy deploy.sh; secrets deploy là repository secrets của repo này, truyền theo tên (environment secrets cũng dùng được)
     uses: philconal/virtual-office/.github/workflows/deploy.yml@main
     with:
       service: backend
-    secrets: inherit
+    secrets:
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
