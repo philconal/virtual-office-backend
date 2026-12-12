@@ -34,7 +34,7 @@ class InviteController {
     @ResponseStatus(HttpStatus.CREATED)
     Map<String, String> create(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody InviteIn in) {
         var cu = CurrentUser.from(jwt, workspaces);
-        permissions.require(cu, Permissions.Action.MANAGE_MEMBERS);
+        permissions.requireOwner(cu);
         return Map.of("inviteUrl", invites.create(cu.workspaceId(), cu.userId(), in.email(), in.role()));
     }
 
@@ -44,7 +44,7 @@ class InviteController {
     }
 
     @PostMapping("/api/invites/{token}/accept")
-    com.virtualoffice.auth.TokenService.Token accept(@PathVariable String token, @RequestBody Invites.AcceptInput in) {
+    Invites.Accepted accept(@PathVariable String token, @RequestBody Invites.AcceptInput in) {
         return invites.accept(token, in);
     }
 }

@@ -8,6 +8,7 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -20,6 +21,8 @@ public class Invites {
     public record InvitePeek(String workspaceName, String email, boolean existingUser) { }
 
     public record AcceptInput(String displayName, String password) { }
+
+    public record Accepted(String token, java.time.Instant expiresAt, UUID workspaceId) { }
 
     private record Row(UUID id, UUID workspaceId, String workspaceName, String email, String role, boolean usable) { }
 
@@ -57,19 +60,26 @@ public class Invites {
     }
 
     @Transactional
-    public TokenService.Token accept(String token, AcceptInput in) {
+    public Accepted accept(String token, AcceptInput in) {
         var r = find(token);
         if (in == null || in.password() == null || in.password().isBlank())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cần mật khẩu");
-        boolean claimed = db.sql("UPDATE invites SET accepted_at = now() WHERE id = ? AND accepted_at IS NULL AND expires_at > now()")
+        boolean claimed = db.sql("""
+                UPDATE invites SET accepted_at = now() WHERE id = ? AND accepted_at IS NULL AND expires_at > now()
+                AND EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id = invites.workspace_id
+                            AND m.user_id = invites.invited_by AND m.role = 'owner')""")
                 .param(r.id()).update() == 1;
         if (!claimed) throw gone();
         UUID userId = userId(r.email());
         if (userId == null) {
             if (in.displayName() == null || in.displayName().isBlank() || in.password().length() < 8)
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cần tên hiển thị và mật khẩu từ 8 ký tự");
-            userId = db.sql("INSERT INTO users (email, password_hash, display_name) VALUES (?, ?, ?) RETURNING id")
-                    .params(r.email(), encoder.encode(in.password()), in.displayName().strip()).query(UUID.class).single();
+            try {
+                userId = db.sql("INSERT INTO users (email, password_hash, display_name) VALUES (?, ?, ?) RETURNING id")
+                        .params(r.email(), encoder.encode(in.password()), in.displayName().strip()).query(UUID.class).single();
+            } catch (DuplicateKeyException e) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Email đã có tài khoản, đăng nhập rồi nhận lời mời");
+            }
         } else {
             String stored = db.sql("SELECT password_hash FROM users WHERE id = ?").param(userId).query(String.class).single();
             if (!encoder.matches(in.password(), stored))
@@ -77,7 +87,8 @@ public class Invites {
         }
         db.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
                 .params(r.workspaceId(), userId, r.role()).update();
-        return tokens.issue(userId);
+        var t = tokens.issue(userId);
+        return new Accepted(t.token(), t.expiresAt(), r.workspaceId());
     }
 
     private UUID userId(String email) {

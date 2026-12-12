@@ -13,6 +13,8 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 
 class MemberApiTest extends IntegrationTest {
+    @org.springframework.beans.factory.annotation.Autowired com.virtualoffice.workspace.Members members;
+
     @BeforeEach @AfterEach void clean() {
         db.sql("DELETE FROM users WHERE email <> 'admin@example.com'").update();
         db.sql("UPDATE workspace_members SET role = 'owner'").update();
@@ -33,6 +35,43 @@ class MemberApiTest extends IntegrationTest {
     private ResponseEntity<String> send(HttpMethod m, String path, Object body) {
         var req = http().method(m).uri(path).headers(h -> h.setBearerAuth(login()));
         return (body == null ? req : req.body(body)).retrieve().toEntity(String.class);
+    }
+
+    @Test void memberOfAnotherWorkspaceIs404() {
+        UUID d = db.sql("INSERT INTO users (email, password_hash, display_name) VALUES ('d@x.com', 'x', 'd') RETURNING id").query(UUID.class).single();
+        UUID other = db.sql("INSERT INTO workspaces (name) VALUES ('other-ws') RETURNING id").query(UUID.class).single();
+        try {
+            db.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')").params(other, d).update();
+            assertThat(send(HttpMethod.PATCH, "/api/members/" + d, Map.of("role", "member")).getStatusCode().value()).isEqualTo(404);
+            assertThat(send(HttpMethod.DELETE, "/api/members/" + d, null).getStatusCode().value()).isEqualTo(404);
+            assertThat(db.sql("SELECT role FROM workspace_members WHERE user_id = ?").param(d).query(String.class).single()).isEqualTo("owner");
+        } finally {
+            db.sql("DELETE FROM workspaces WHERE id = ?").param(other).update();
+        }
+    }
+
+    @Test void twoOwnersDemotingEachOtherLeaveOne() throws Exception {
+        UUID b = member("b@x.com");
+        db.sql("UPDATE workspace_members SET role = 'owner'").update();
+        UUID ws = db.sql("SELECT workspace_id FROM workspace_members LIMIT 1").query(UUID.class).single();
+        UUID admin = adminId();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        java.util.function.Function<UUID, java.util.concurrent.Future<Integer>> demote = target -> pool.submit(() -> {
+            start.await();
+            try {
+                members.changeRole(ws, target, "member");
+                return 204;
+            } catch (org.springframework.web.server.ResponseStatusException e) {
+                return e.getStatusCode().value();
+            }
+        });
+        var calls = List.of(demote.apply(b), demote.apply(admin));
+        start.countDown();
+        var codes = List.of(calls.get(0).get(), calls.get(1).get());
+        pool.shutdown();
+        assertThat(codes).containsExactlyInAnyOrder(204, 409);
+        assertThat(db.sql("SELECT count(*) FROM workspace_members WHERE role = 'owner'").query(Long.class).single()).isEqualTo(1);
     }
 
     @Test void listMembers() {

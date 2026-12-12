@@ -27,12 +27,8 @@ public class Workspaces {
         return db.sql(MINE + " ORDER BY m.joined_at, w.id").param("u", userId).query(Workspace.class).list();
     }
 
-    public Optional<Workspace> firstFor(UUID userId) {
-        return listFor(userId).stream().findFirst();
-    }
-
     public Optional<Workspace> select(UUID userId, String requested) {
-        if (requested == null || requested.isBlank()) return firstFor(userId);
+        if (requested == null || requested.isBlank()) return listFor(userId).stream().findFirst();
         try {
             return db.sql(MINE + " AND w.id = :w").param("u", userId).param("w", UUID.fromString(requested.strip()))
                     .query(Workspace.class).optional();

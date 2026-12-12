@@ -61,7 +61,7 @@ class EventHubTest {
 
     @Test void dropsStaleStatusEvents() {
         var sent = new ArrayList<String>();
-        var hub = new EventHub(new JsonMapper(), null);
+        var hub = new EventHub(new JsonMapper(), null, null);
         UUID w = UUID.randomUUID();
         hub.register(w, session(w, sent, new ArrayList<>(), false));
         hub.publish(w, status("11", "working"));
@@ -74,7 +74,7 @@ class EventHubTest {
 
     @Test void failedSendRemovesAndClosesSession() {
         var calls = new ArrayList<String>();
-        var hub = new EventHub(new JsonMapper(), null);
+        var hub = new EventHub(new JsonMapper(), null, null);
         UUID w = UUID.randomUUID();
         hub.register(w, session(w, new ArrayList<>(), calls, true));
         hub.publish(w, status("1", "working"));
@@ -85,7 +85,7 @@ class EventHubTest {
     }
 
     @Test void unregisterLastSessionRemovesWorkspaceSet() {
-        var hub = new EventHub(new JsonMapper(), null);
+        var hub = new EventHub(new JsonMapper(), null, null);
         UUID w = UUID.randomUUID();
         var s1 = session(w, new ArrayList<>(), new ArrayList<>(), false);
         var s2 = session(w, new ArrayList<>(), new ArrayList<>(), false);
@@ -101,7 +101,7 @@ class EventHubTest {
         UUID w = UUID.randomUUID();
         var agents = mock(Agents.class);
         when(agents.statuses(w)).thenReturn(Map.of("coding", "idle"));
-        var hub = new EventHub(new JsonMapper(), agents);
+        var hub = new EventHub(new JsonMapper(), agents, null);
         hub.sessions = new ConcurrentHashMap<>() {
             @Override public Set<ConcurrentWebSocketSessionDecorator> compute(UUID key,
                     BiFunction<? super UUID, ? super Set<ConcurrentWebSocketSessionDecorator>, ? extends Set<ConcurrentWebSocketSessionDecorator>> f) {

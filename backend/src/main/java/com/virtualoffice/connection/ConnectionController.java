@@ -45,7 +45,7 @@ class ConnectionController {
 
     private CurrentUser owner(Jwt jwt) {
         var cu = CurrentUser.from(jwt, workspaces);
-        permissions.require(cu, Permissions.Action.MANAGE_CONNECTIONS);
+        permissions.requireOwner(cu);
         return cu;
     }
 

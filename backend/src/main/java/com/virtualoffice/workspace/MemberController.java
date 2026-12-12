@@ -36,7 +36,7 @@ class MemberController {
     @GetMapping("/api/members")
     List<Members.Member> list(@AuthenticationPrincipal Jwt jwt) {
         var cu = CurrentUser.from(jwt, workspaces);
-        permissions.require(cu, Permissions.Action.MANAGE_MEMBERS);
+        permissions.requireOwner(cu);
         return members.list(cu.workspaceId());
     }
 
@@ -44,7 +44,7 @@ class MemberController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void changeRole(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID userId, @Valid @RequestBody RoleIn in) {
         var cu = CurrentUser.from(jwt, workspaces);
-        permissions.require(cu, Permissions.Action.MANAGE_MEMBERS);
+        permissions.requireOwner(cu);
         members.changeRole(cu.workspaceId(), userId, in.role());
     }
 
@@ -52,7 +52,7 @@ class MemberController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void remove(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID userId) {
         var cu = CurrentUser.from(jwt, workspaces);
-        permissions.require(cu, Permissions.Action.MANAGE_MEMBERS);
+        permissions.requireOwner(cu);
         members.remove(cu.workspaceId(), userId);
         hub.disconnect(cu.workspaceId(), userId);
     }

@@ -37,7 +37,7 @@ class AgentAdminController {
 
     private UUID owned(Jwt jwt) {
         var cu = CurrentUser.from(jwt, workspaces);
-        permissions.require(cu, Permissions.Action.MANAGE_AGENTS);
+        permissions.requireOwner(cu);
         return cu.workspaceId();
     }
 

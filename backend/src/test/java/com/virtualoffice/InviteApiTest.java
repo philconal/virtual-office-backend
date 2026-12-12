@@ -56,6 +56,8 @@ class InviteApiTest extends IntegrationTest {
 
         var res = accept(token, Map.of("displayName", "Bee", "password", "password456"));
         assertThat(res.getStatusCode().value()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(res.getBody(), "$.workspaceId")).isEqualTo(adminWorkspace().toString());
+        assertThat(JsonPath.<String>read(res.getBody(), "$.expiresAt")).isNotBlank();
         String bToken = JsonPath.read(res.getBody(), "$.token");
         var me = get("/api/me", bToken);
         assertThat(JsonPath.<String>read(me.getBody(), "$.email")).isEqualTo("b@x.com");
@@ -114,6 +116,32 @@ class InviteApiTest extends IntegrationTest {
         db.sql("UPDATE invites SET expires_at = now() - interval '1 second'").update();
         assertThat(get("/api/invites/" + token, null).getStatusCode().value()).isEqualTo(410);
         assertThat(accept(token, Map.of("displayName", "Bee", "password", "password456")).getStatusCode().value()).isEqualTo(410);
+    }
+
+    @Test void inviteDiesWhenInviterLosesOwnership() {
+        UUID other = user("o@x.com", "secret-pass-1");
+        db.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')").params(adminWorkspace(), other).update();
+        String token = invite("b@x.com", "owner");
+        db.sql("UPDATE workspace_members SET role = 'member' WHERE user_id = (SELECT id FROM users WHERE email = 'admin@example.com')").update();
+        assertThat(accept(token, Map.of("displayName", "Bee", "password", "password456")).getStatusCode().value()).isEqualTo(410);
+        assertThat(db.sql("SELECT count(*) FROM users WHERE email = 'b@x.com'").query(Long.class).single()).isZero();
+        db.sql("UPDATE workspace_members SET role = 'owner'").update();
+    }
+
+    @Test void sameNewEmailFromTwoInvitesNeverFails500() throws Exception {
+        String t1 = invite("b@x.com", "member");
+        String t2 = invite("b@x.com", "member");
+        var pool = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        var results = List.of(Map.of("t", t1, "p", "password-one"), Map.of("t", t2, "p", "password-two")).stream().map(m -> pool.submit(() -> {
+            start.await();
+            return accept(m.get("t"), Map.of("displayName", "Bee", "password", m.get("p"))).getStatusCode().value();
+        })).toList();
+        start.countDown();
+        var codes = List.of(results.get(0).get(), results.get(1).get());
+        pool.shutdown();
+        assertThat(codes).contains(200).allMatch(c -> c == 200 || c == 401 || c == 409);
+        assertThat(db.sql("SELECT count(*) FROM users WHERE email = 'b@x.com'").query(Long.class).single()).isEqualTo(1);
     }
 
     @Test void unknownTokenIs404() {

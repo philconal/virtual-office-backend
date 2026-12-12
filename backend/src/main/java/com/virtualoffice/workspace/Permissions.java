@@ -9,8 +9,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Component
 public class Permissions {
-    public enum Action { MANAGE_AGENTS, MANAGE_CONNECTIONS, MANAGE_MEMBERS, CANCEL_ANY_TASK }
-
     private final JdbcClient db;
 
     Permissions(JdbcClient db) {
@@ -21,12 +19,12 @@ public class Permissions {
         return new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền thực hiện thao tác này");
     }
 
-    public void require(CurrentUser u, Action a) {
+    public void requireOwner(CurrentUser u) {
         if (!u.role().equals("owner")) throw denied();
     }
 
     public void requireCancel(CurrentUser u, UUID taskId) {
-        if (!startedBy(u, taskId)) require(u, Action.CANCEL_ANY_TASK);
+        if (!startedBy(u, taskId)) requireOwner(u);
     }
 
     public boolean canDecide(CurrentUser u, UUID approvalId) {

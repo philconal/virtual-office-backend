@@ -1,6 +1,7 @@
 package com.virtualoffice.event;
 
 import com.virtualoffice.agent.Agents;
+import com.virtualoffice.workspace.Workspaces;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
@@ -20,10 +21,12 @@ public class EventHub extends TextWebSocketHandler {
     private final Map<String, Long> lastStatus = new ConcurrentHashMap<>();
     private final JsonMapper json;
     private final Agents agents;
+    private final Workspaces workspaces;
 
-    EventHub(JsonMapper json, Agents agents) {
+    EventHub(JsonMapper json, Agents agents, Workspaces workspaces) {
         this.json = json;
         this.agents = agents;
+        this.workspaces = workspaces;
     }
 
     @Override
@@ -36,6 +39,8 @@ public class EventHub extends TextWebSocketHandler {
                     Map.of("agents", agents.statuses(workspaceId)));
             send(workspaceId, d, new TextMessage(json.writeValueAsString(snapshot)));
         }
+        UUID userId = (UUID) session.getAttributes().get("userId");
+        if (userId != null && workspaces.select(userId, workspaceId.toString()).isEmpty()) disconnect(workspaceId, userId);
     }
 
     @Override
