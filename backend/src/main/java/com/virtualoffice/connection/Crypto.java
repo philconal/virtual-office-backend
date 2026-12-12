@@ -1,6 +1,7 @@
 package com.virtualoffice.connection;
 
 import com.virtualoffice.AppProperties;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -34,7 +35,7 @@ public class Crypto {
             random.nextBytes(iv);
             var c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
-            byte[] ct = c.doFinal(plain.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] ct = c.doFinal(plain.getBytes(StandardCharsets.UTF_8));
             byte[] out = Arrays.copyOf(iv, IV + ct.length);
             System.arraycopy(ct, 0, out, IV, ct.length);
             return out;
@@ -47,7 +48,7 @@ public class Crypto {
         try {
             var c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, data, 0, IV));
-            return new String(c.doFinal(data, IV, data.length - IV), java.nio.charset.StandardCharsets.UTF_8);
+            return new String(c.doFinal(data, IV, data.length - IV), StandardCharsets.UTF_8);
         } catch (GeneralSecurityException | RuntimeException e) {
             throw new IllegalStateException("cannot decrypt connection");
         }

@@ -7,10 +7,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
@@ -21,6 +24,8 @@ public class Connections {
             OffsetDateTime createdAt) { }
 
     public record Secret(String kind, String token) { }
+
+    private static final Logger log = LoggerFactory.getLogger(Connections.class);
 
     private final JdbcClient db;
     private final Crypto crypto;
@@ -41,7 +46,10 @@ public class Connections {
             login = github.login(token);
         } catch (HttpClientErrorException.Unauthorized e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Token GitHub không hợp lệ");
+        } catch (RuntimeException e) {
+            throw badGateway(e, "Không lấy được thông tin GitHub");
         }
+        if (login == null || login.isBlank()) throw badGateway(null, "Không lấy được thông tin GitHub");
         var catalog = fetchCatalog(token);
         return db.sql("""
                 INSERT INTO connections (workspace_id, kind, name, credentials, meta, tool_catalog, created_by)
@@ -61,13 +69,16 @@ public class Connections {
     }
 
     public void delete(UUID workspaceId, UUID id) {
-        boolean used = db.sql("""
-                SELECT EXISTS (SELECT 1 FROM agents WHERE workspace_id = :w
-                  AND tools @> jsonb_build_array(jsonb_build_object('connection', CAST(:i AS text))))""")
-                .param("w", workspaceId).param("i", id.toString()).query(Boolean.class).single();
-        if (used) throw new ResponseStatusException(HttpStatus.CONFLICT, "Kết nối đang được agent sử dụng");
-        if (db.sql("DELETE FROM connections WHERE id = ? AND workspace_id = ?").params(id, workspaceId).update() == 0)
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy kết nối");
+        int n = db.sql("""
+                DELETE FROM connections c WHERE c.id = :i AND c.workspace_id = :w
+                  AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.workspace_id = c.workspace_id
+                    AND a.tools @> jsonb_build_array(jsonb_build_object('connection', CAST(:i AS text))))""")
+                .param("i", id).param("w", workspaceId).update();
+        if (n > 0) return;
+        boolean exists = db.sql("SELECT EXISTS (SELECT 1 FROM connections WHERE id = ? AND workspace_id = ?)")
+                .params(id, workspaceId).query(Boolean.class).single();
+        throw exists ? new ResponseStatusException(HttpStatus.CONFLICT, "Kết nối đang được agent sử dụng")
+                : new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy kết nối");
     }
 
     public void refresh(UUID workspaceId, UUID id) {
@@ -98,7 +109,14 @@ public class Connections {
         try {
             return github.tools(token);
         } catch (RuntimeException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Không lấy được danh sách tool GitHub");
+            throw badGateway(e, "Không lấy được danh sách tool GitHub");
         }
+    }
+
+    private static ResponseStatusException badGateway(RuntimeException e, String message) {
+        if (e != null)
+            log.warn("GitHub call failed: {}{}", e.getClass().getSimpleName(),
+                    e instanceof RestClientResponseException r ? " status=" + r.getStatusCode().value() : "");
+        return new ResponseStatusException(HttpStatus.BAD_GATEWAY, message);
     }
 }

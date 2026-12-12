@@ -20,6 +20,13 @@ class CryptoTest {
         assertThat(a).isNotEqualTo(c.encrypt("ghp_x"));
     }
 
+    @Test void rejectsTamperedCiphertext() {
+        var c = crypto(32);
+        var a = c.encrypt("ghp_x");
+        a[a.length - 1] ^= 1;
+        assertThrows(IllegalStateException.class, () -> c.decrypt(a));
+    }
+
     @Test void rejectsBadMasterKey() {
         assertThrows(IllegalStateException.class, () -> crypto(31));
     }

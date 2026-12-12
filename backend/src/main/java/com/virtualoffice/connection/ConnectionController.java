@@ -25,6 +25,11 @@ class ConnectionController {
             name = name == null ? null : name.strip();
             token = token == null ? null : token.strip();
         }
+
+        @Override
+        public String toString() {
+            return "ConnectionIn[kind=" + kind + ", name=" + name + "]";
+        }
     }
 
     private final Connections connections;
