@@ -63,6 +63,23 @@ class WorkspaceApiTest extends IntegrationTest {
         assertThat(post("/api/workspaces", Map.of("name", " "), login()).getStatusCode().value()).isEqualTo(400);
     }
 
+    @Test void seededAgentsPassTheirOwnValidation() {
+        String token = login();
+        UUID ws2 = createWorkspace("Second", token);
+        for (String slug : List.of("assistant", "coding", "research")) {
+            var detail = exchange(HttpMethod.GET, "/api/agents/" + slug, null, token, ws2);
+            Map<String, Object> body = new java.util.HashMap<>(JsonPath.read(detail.getBody(), "$"));
+            Object version = body.remove("version");
+            body.remove("id");
+            var put = http().put().uri("/api/agents/" + slug).headers(h -> {
+                h.setBearerAuth(token);
+                h.set("X-Workspace-Id", ws2.toString());
+                h.set("If-Match", version.toString());
+            }).body(body).retrieve().toEntity(String.class);
+            assertThat(put.getStatusCode().value()).as(slug + " " + put.getBody()).isEqualTo(200);
+        }
+    }
+
     @Test void workspaceHeaderSelects() {
         UUID ws2 = createWorkspace("Second", login());
         var agents = exchange(HttpMethod.GET, "/api/agents", null, login(), ws2);
