@@ -154,3 +154,12 @@ def test_describe_unwraps_single_member_groups():
 
     err = httpx.HTTPStatusError("Client error '403 Forbidden' for url 'u'\nFor more", request=None, response=httpx.Response(403))
     assert describe(ExceptionGroup("unhandled errors in a TaskGroup", [err])) == "Client error '403 Forbidden' for url 'u'"
+
+
+async def test_demo_graph_runs_through_execution(tmp_path):
+    from agent_runtime.agent import Ctx
+    from agent_runtime.demo import DemoGraph
+    (tmp_path / "README.md").write_text("# Virtual Office\n")
+    client = Client()
+    await run_execution(claimed(), Lease(client, "e1"), DemoGraph("coding", Ctx(tmp_path, None, "e1"), delay=0))
+    assert client.events[-1][0] == "TASK_COMPLETED"
