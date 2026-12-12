@@ -40,7 +40,7 @@ def claimed(resume=None):
 
 async def make_graph(monkeypatch, tmp_path, url, saver, replies, token="good", tools=(TOOL,), approval="ask"):
     monkeypatch.setattr(agent, "GITHUB_MCP_URL", url)
-    monkeypatch.setattr(agent, "_model", lambda spec, temperature: FakeModel(messages=iter(replies)))
+    monkeypatch.setattr(agent, "_model", lambda spec, temperature, connections: FakeModel(messages=iter(replies)))
     config = {"model": "ollama:x", "tools": [{"name": t, "approval": approval, "connection": "c1"} for t in tools]}
     return await build_agent(config, Ctx(tmp_path, None, "e1", connections={"c1": {"kind": "github", "token": token}}), saver)
 

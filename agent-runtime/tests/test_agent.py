@@ -7,7 +7,7 @@ from agent_runtime.demo import DemoGraph
 
 
 def ctx(tmp_path):
-    return Ctx(tmp_path, None, "e1")
+    return Ctx(tmp_path, None, "e1", connections={"anthropic": {"kind": "anthropic", "token": "sk-ws"}})
 
 
 def config(model="ollama:qwen3", tools=("read_file",)):
@@ -49,7 +49,7 @@ async def test_temperature_prompt_and_anthropic_web_search(tmp_path, monkeypatch
     monkeypatch.setattr(agent, "create_react_agent", lambda model, tools, **kw: seen.update(tools=tools, **kw))
     cfg = {**config("anthropic:claude-x", ("web_search", "read_file")), "systemPrompt": "be brief"}
     await build_agent(cfg, ctx(tmp_path), "saver")
-    assert seen["model"] == ("claude-x", {"model_provider": "anthropic", "temperature": 0.2})
+    assert seen["model"] == ("claude-x", {"model_provider": "anthropic", "api_key": "sk-ws", "temperature": 0.2})
     assert seen["prompt"] == "be brief" and seen["checkpointer"] == "saver"
     assert seen["tools"][0]["name"] == "web_search"
 

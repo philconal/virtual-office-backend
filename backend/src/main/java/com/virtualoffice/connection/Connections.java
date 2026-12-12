@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -30,16 +31,19 @@ public class Connections {
     private final JdbcClient db;
     private final Crypto crypto;
     private final GithubGateway github;
+    private final AnthropicGateway anthropic;
     private final JsonMapper json;
 
-    Connections(JdbcClient db, Crypto crypto, GithubGateway github, JsonMapper json) {
+    Connections(JdbcClient db, Crypto crypto, GithubGateway github, AnthropicGateway anthropic, JsonMapper json) {
         this.db = db;
         this.crypto = crypto;
         this.github = github;
+        this.anthropic = anthropic;
         this.json = json;
     }
 
     public UUID create(UUID workspaceId, UUID userId, String kind, String name, String token) {
+        if ("anthropic".equals(kind)) return createAnthropic(workspaceId, userId, name, token);
         if (!"github".equals(kind)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "kind không hỗ trợ");
         String login;
         try {
@@ -57,6 +61,23 @@ public class Connections {
                 .param("w", workspaceId).param("k", kind).param("n", name).param("c", crypto.encrypt(token))
                 .param("m", json.writeValueAsString(Map.of("login", login)))
                 .param("t", json.writeValueAsString(catalog)).param("u", userId).query(UUID.class).single();
+    }
+
+    private UUID createAnthropic(UUID workspaceId, UUID userId, String name, String token) {
+        try {
+            anthropic.verify(token);
+        } catch (HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "API key Anthropic không hợp lệ");
+        } catch (RuntimeException e) {
+            throw badGateway(e, "Không kiểm tra được API key Anthropic");
+        }
+        return db.sql("INSERT INTO connections (workspace_id, kind, name, credentials, created_by) VALUES (?, 'anthropic', ?, ?, ?) RETURNING id")
+                .params(workspaceId, name, crypto.encrypt(token), userId).query(UUID.class).single();
+    }
+
+    public Optional<Secret> anthropicKey(UUID workspaceId) {
+        return db.sql("SELECT credentials FROM connections WHERE workspace_id = ? AND kind = 'anthropic' ORDER BY created_at DESC, id LIMIT 1")
+                .param(workspaceId).query(byte[].class).optional().map(c -> new Secret("anthropic", crypto.decrypt(c)));
     }
 
     public List<ConnectionView> list(UUID workspaceId) {
@@ -82,9 +103,10 @@ public class Connections {
     }
 
     public void refresh(UUID workspaceId, UUID id) {
-        String token = crypto.decrypt(db.sql("SELECT credentials FROM connections WHERE id = ? AND workspace_id = ?")
-                .params(id, workspaceId).query(byte[].class).optional()
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy kết nối")));
+        var secret = secrets(workspaceId, Set.of(id)).get(id);
+        if (secret == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy kết nối");
+        if (!secret.kind().equals("github")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Chỉ làm mới được kết nối GitHub");
+        String token = secret.token();
         db.sql("UPDATE connections SET tool_catalog = CAST(? AS jsonb) WHERE id = ?")
                 .params(json.writeValueAsString(fetchCatalog(token)), id).update();
     }
@@ -116,7 +138,7 @@ public class Connections {
 
     private static ResponseStatusException badGateway(RuntimeException e, String message) {
         if (e != null)
-            log.warn("GitHub call failed: {}{}", e.getClass().getSimpleName(),
+            log.warn("Upstream call failed: {}{}", e.getClass().getSimpleName(),
                     e instanceof RestClientResponseException r ? " status=" + r.getStatusCode().value() : "");
         return new ResponseStatusException(HttpStatus.BAD_GATEWAY, message);
     }

@@ -9,6 +9,11 @@ app:
   admin-email: ${ADMIN_EMAIL:}
   admin-password: ${ADMIN_PASSWORD:}
   master-key: ${MASTER_KEY}
+  pricing:
+    claude-opus-5-5: { input: 4, output: 20, cache-read: 0.20 }
+    claude-sonnet-5-5: { input: 2, output: 10, cache-read: 0.10 }
+    claude-sonnet-4-6: { input: 3, output: 15, cache-read: 0.30 }
+    claude-haiku-5-5: { input: 0.10, output: 0.50, cache-read: 0.01 }
 management:
   endpoints:
     web:

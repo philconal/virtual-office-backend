@@ -81,13 +81,21 @@ async def _github(ctx: Ctx, entries: list[dict]) -> list:
     return found
 
 
-def _model(spec: str, temperature):
+def _anthropic_key(connections: dict) -> dict:
+    if secret := connections.get("anthropic"):
+        return {"api_key": secret["token"]}
+    if os.environ.get("ALLOW_ENV_ANTHROPIC_KEY") == "true":
+        return {}
+    raise ConfigError("Workspace chưa có API key Anthropic")
+
+
+def _model(spec: str, temperature, connections: dict):
     provider, _, name = spec.partition(":")
     extra = {} if temperature is None else {"temperature": temperature}
     if provider == "ollama" and name:
         return init_chat_model(name, model_provider="ollama", base_url=os.environ.get("OLLAMA_BASE_URL"), **extra)
     if provider == "anthropic" and name:
-        return init_chat_model(name, model_provider="anthropic", **extra)
+        return init_chat_model(name, model_provider="anthropic", **_anthropic_key(connections), **extra)
     raise ConfigError(f"unsupported model {spec}")
 
 
@@ -97,7 +105,7 @@ async def build_agent(config: dict, ctx: Ctx, checkpointer):
     if spec == "demo":
         kind = "assistant" if "delegate" in names else "coding" if "read_file" in names else "research"
         return DemoGraph(kind, ctx)
-    model = _model(spec, config.get("temperature"))
+    model = _model(spec, config.get("temperature"), ctx.connections)
     available = _file_tools(ctx.workspace_root)
     approval = {t["name"]: t.get("approval", "auto") for t in entries}
     chosen = []

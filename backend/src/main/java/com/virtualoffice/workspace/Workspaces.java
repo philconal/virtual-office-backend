@@ -44,4 +44,8 @@ public class Workspaces {
         seed.seedAgents(id);
         return new Workspace(id, name, "owner");
     }
+
+    public void setBudget(UUID id, java.math.BigDecimal usd) {
+        db.sql("UPDATE workspaces SET monthly_budget_usd = ? WHERE id = ?").params(usd, id).update();
+    }
 }

@@ -74,6 +74,23 @@ async def _stream(claimed, lease, graph):
     return result, pending[0].value if pending else None
 
 
+async def _with_usage(claimed, graph, payload: dict) -> dict:
+    try:
+        state = await graph.aget_state({"configurable": {"thread_id": claimed.task_id}})
+        total = {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0}
+        for msg in (getattr(state, "values", None) or {}).get("messages", []):
+            if isinstance(msg, AIMessage) and msg.usage_metadata:
+                cache = (msg.usage_metadata.get("input_token_details") or {}).get("cache_read", 0)
+                total["inputTokens"] += msg.usage_metadata.get("input_tokens", 0) - cache
+                total["outputTokens"] += msg.usage_metadata.get("output_tokens", 0)
+                total["cacheReadTokens"] += cache
+        if any(total.values()):
+            payload["usage"] = {"model": claimed.config.get("model"), **total}
+    except Exception:
+        log.warning("execution %s: cannot read token usage", claimed.execution_id)
+    return payload
+
+
 async def run_execution(claimed, lease, graph) -> None:
     try:
         try:
@@ -83,14 +100,15 @@ async def run_execution(claimed, lease, graph) -> None:
                         claimed.execution_id, public_name(asked["tool"]), asked["args"]) is None:
                     await lease.event("TASK_CANCELLED", {})
                 return
-            await lease.event("TASK_COMPLETED", {"result": result})
+            await lease.event("TASK_COMPLETED", await _with_usage(claimed, graph, {"result": result}))
         except BackendUnavailable:
             raise
         except GraphRecursionError:
-            await lease.event("TASK_FAILED", {"error": f"Vượt giới hạn maxSteps ({_max_steps(claimed)})"})
+            await lease.event("TASK_FAILED", await _with_usage(claimed, graph, {"error": f"Vượt giới hạn maxSteps ({_max_steps(claimed)})"}))
         except (httpx.ConnectError, ConnectionError):
-            await lease.event("TASK_FAILED", {"error": f"cannot reach the model server; check OLLAMA_BASE_URL ({os.environ.get('OLLAMA_BASE_URL')})"})
+            await lease.event("TASK_FAILED", await _with_usage(claimed, graph, {
+                "error": f"cannot reach the model server; check OLLAMA_BASE_URL ({os.environ.get('OLLAMA_BASE_URL')})"}))
         except Exception as e:
-            await lease.event("TASK_FAILED", {"error": describe(e)})
+            await lease.event("TASK_FAILED", await _with_usage(claimed, graph, {"error": describe(e)}))
     except BackendUnavailable:
         log.exception("execution %s: backend unavailable, leaving it to the sweeper", claimed.execution_id)
