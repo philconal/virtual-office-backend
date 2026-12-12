@@ -1,5 +1,6 @@
 package com.virtualoffice;
 
+import com.virtualoffice.workflow.WorkflowSteps;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +16,16 @@ class Errors {
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<Map<String, String>> status(ResponseStatusException e) {
         return ResponseEntity.status(e.getStatusCode()).body(Map.of("error", e.getReason() == null ? reason(e) : e.getReason()));
+    }
+
+    // Web cần biết bước nào sai để tô đúng bước trong trình sửa, không chỉ câu báo lỗi.
+    @ExceptionHandler(WorkflowSteps.InvalidStep.class)
+    ResponseEntity<Map<String, Object>> invalidStep(WorkflowSteps.InvalidStep e) {
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("error", e.getReason());
+        body.put("stepIndex", e.stepIndex);
+        body.put("stepId", e.stepId);
+        return ResponseEntity.badRequest().body(body);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

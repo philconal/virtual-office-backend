@@ -1,6 +1,7 @@
 package com.virtualoffice.workspace;
 
 import com.virtualoffice.AppProperties;
+import com.virtualoffice.workflow.Workflows;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -37,16 +38,25 @@ public class SeedData implements ApplicationRunner {
     private final JdbcClient db;
     private final PasswordEncoder encoder;
     private final AppProperties props;
+    private final Workflows workflows;
 
-    SeedData(JdbcClient db, PasswordEncoder encoder, AppProperties props) {
+    SeedData(JdbcClient db, PasswordEncoder encoder, AppProperties props, Workflows workflows) {
         this.db = db;
         this.encoder = encoder;
         this.props = props;
+        this.workflows = workflows;
     }
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
+        seedAdmin();
+        // Sau seedAdmin để workspace đầu tiên cũng nhận mẫu; với DB có sẵn thì đây là chỗ bù mẫu cho workspace cũ (FR-2.5).
+        int seeded = workflows.seedMissingTemplates();
+        if (seeded > 0) log.info("Seeded workflow templates for {} workspaces", seeded);
+    }
+
+    private void seedAdmin() {
         if (db.sql("SELECT count(*) FROM users").query(Long.class).single() > 0) return;
         String email = props.adminEmail(), password = props.adminPassword();
         if (email == null || email.isBlank() || password == null || password.isBlank()) {
