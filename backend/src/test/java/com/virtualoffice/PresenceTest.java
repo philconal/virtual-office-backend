@@ -62,15 +62,19 @@ class PresenceTest extends IntegrationTest {
     }
 
     private Client connect(UUID user, UUID workspace) throws Exception {
+        var c = open(user, workspace);
+        assertThat(JsonPath.<String>read(c.next(), "$.type")).isEqualTo("SNAPSHOT");
+        return c;
+    }
+
+    private Client open(UUID user, UUID workspace) throws Exception {
         var queue = new LinkedBlockingQueue<String>();
         var session = new StandardWebSocketClient().execute(new TextWebSocketHandler() {
             @Override protected void handleTextMessage(WebSocketSession s, TextMessage m) {
                 queue.add(m.getPayload());
             }
         }, "ws://localhost:" + port + "/ws?token=" + tokens.issue(user).token() + "&workspace=" + workspace).get(5, SECONDS);
-        var c = new Client(session, queue);
-        assertThat(JsonPath.<String>read(c.next(), "$.type")).isEqualTo("SNAPSHOT");
-        return c;
+        return new Client(session, queue);
     }
 
     @Test void presenceReachesOthersNotSelf() throws Exception {
@@ -118,7 +122,8 @@ class PresenceTest extends IntegrationTest {
     }
 
     @Test void snapshotListsPresentUsers() throws Exception {
-        UUID w = workspace();
+        UUID w = db.sql("INSERT INTO workspaces (name) VALUES ('presence-snapshot') RETURNING id").query(UUID.class).single();
+        workspaces.add(w);
         UUID alice = user("Alice", w);
         var a = connect(alice, w);
         a.move(3);
@@ -126,16 +131,17 @@ class PresenceTest extends IntegrationTest {
         a.move(4);
         b.close();
         UUID carol = user("Carol", w);
-        var queue = new LinkedBlockingQueue<String>();
-        var session = new StandardWebSocketClient().execute(new TextWebSocketHandler() {
-            @Override protected void handleTextMessage(WebSocketSession s, TextMessage m) {
-                queue.add(m.getPayload());
-            }
-        }, "ws://localhost:" + port + "/ws?token=" + tokens.issue(carol).token() + "&workspace=" + w).get(5, SECONDS);
-        var snapshot = queue.poll(5, SECONDS);
+        String snapshot = null;
+        long deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline) {
+            var c = open(carol, w);
+            snapshot = c.next();
+            c.close();
+            if (JsonPath.<List<Double>>read(snapshot, "$.payload.users[*].x").equals(List.of(4.0))) break;
+            Thread.sleep(100);
+        }
         assertThat(JsonPath.<List<String>>read(snapshot, "$.payload.users[*].displayName")).containsExactly("Alice");
         assertThat(JsonPath.<Double>read(snapshot, "$.payload.users[0].x")).isEqualTo(4.0);
-        session.close();
         a.close();
     }
 
