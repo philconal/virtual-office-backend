@@ -118,21 +118,32 @@ class MultiInstanceFanoutTest extends IntegrationTest {
         db.sql("DELETE FROM users WHERE id = ?").param(mem).update();
     }
 
-    @Test void listenerReconnects() throws Exception {
-        var onB = connect(portB, tokens.issue(adminId()).token(), workspace());
+    private void killListeners() {
         db.sql("""
                 SELECT pg_terminate_backend(pid) FROM pg_stat_activity
                 WHERE datname = current_database() AND pid <> pg_backend_pid() AND (query LIKE 'LISTEN%' OR query = 'SELECT 1')""")
                 .query().listOfRows();
+    }
+
+    @Test void listenerReconnectsAndResyncsClients() throws Exception {
+        UUID mem = member();
+        var stale = connect(portB, tokens.issue(mem).token(), workspace());
+        stale.session().sendMessage(new TextMessage("{\"type\":\"PRESENCE\",\"x\":1,\"z\":2,\"rotY\":0}"));
+        killListeners();
+        assertThat(stale.closed().await(5, SECONDS)).isTrue();
+        queue.publishWorkspace(workspace(), "MISSED", null, Map.of());
+        var fresh = connect(portB, tokens.issue(adminId()).token(), workspace());
+        assertThat(JsonPath.<java.util.List<Object>>read(get("/api/events?limit=50", login()).getBody(), "$[?(@.type == 'MISSED')]")).isNotEmpty();
         String received = null;
         long deadline = System.currentTimeMillis() + 5000;
         while (received == null && System.currentTimeMillis() < deadline) {
             queue.publishWorkspace(workspace(), "PING", null, Map.of());
-            received = onB.messages().poll(250, MILLISECONDS);
+            received = fresh.messages().poll(250, MILLISECONDS);
         }
         assertThat(received).isNotNull();
         assertThat(JsonPath.<String>read(received, "$.type")).isEqualTo("PING");
-        onB.session().close();
+        fresh.session().close();
+        db.sql("DELETE FROM users WHERE id = ?").param(mem).update();
     }
 
     @Test void removingMemberClosesTheirSocketOnOtherInstance() throws Exception {

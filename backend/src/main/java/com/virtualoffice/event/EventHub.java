@@ -9,17 +9,20 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
+import org.springframework.web.socket.adapter.standard.StandardWebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import tools.jackson.databind.json.JsonMapper;
 
 @Component
 public class EventHub extends TextWebSocketHandler {
-    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(EventHub.class);
+    private static final Logger log = LoggerFactory.getLogger(EventHub.class);
     Map<UUID, Set<ConcurrentWebSocketSessionDecorator>> sessions = new ConcurrentHashMap<>();
     private final Map<String, Long> lastStatus = new ConcurrentHashMap<>();
     private final Map<UUID, Map<UUID, Map<String, Object>>> present = new ConcurrentHashMap<>();
@@ -41,7 +44,6 @@ public class EventHub extends TextWebSocketHandler {
 
     private void notify(String channel, String payload) {
         try {
-            if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length >= 8000) throw new IllegalArgumentException("payload too large");
             notifier.notify(channel, payload);
         } catch (RuntimeException e) {
             log.warn("NOTIFY {} failed: {}", channel, e.toString());
@@ -52,6 +54,8 @@ public class EventHub extends TextWebSocketHandler {
     public void afterConnectionEstablished(WebSocketSession session) {
         UUID workspaceId = (UUID) session.getAttributes().get("workspaceId");
         var d = new ConcurrentWebSocketSessionDecorator(session, 5000, 512 * 1024);
+        if (session instanceof StandardWebSocketSession s)
+            s.getNativeSession().getUserProperties().put("org.apache.tomcat.websocket.BLOCKING_SEND_TIMEOUT", 5000L);
         synchronized (d) {
             add(workspaceId, d);
             UUID self = (UUID) session.getAttributes().get("userId");
@@ -85,7 +89,6 @@ public class EventHub extends TextWebSocketHandler {
             var payload = new java.util.HashMap<String, Object>(Map.of("userId", userId.toString(),
                     "displayName", session.getAttributes().get("displayName"), "avatarColor", session.getAttributes().get("avatarColor"),
                     "x", x, "z", z, "rotY", rotY));
-            if (m.get("anim") instanceof String a) payload.put("anim", a.length() > 32 ? a.substring(0, 32) : a);
             announce(workspaceId, "USER_PRESENCE", payload);
         } catch (RuntimeException ignored) {
         }
@@ -154,7 +157,16 @@ public class EventHub extends TextWebSocketHandler {
                 } catch (Exception ignored) {
                 }
             }
-        leftIfLast(workspaceId, userId);
+    }
+
+    void resync() {
+        for (var set : sessions.values())
+            for (var d : set)
+                try {
+                    d.close(CloseStatus.SERVICE_RESTARTED);
+                } catch (Exception ignored) {
+                }
+        present.clear();
     }
 
     private void add(UUID workspaceId, ConcurrentWebSocketSessionDecorator d) {

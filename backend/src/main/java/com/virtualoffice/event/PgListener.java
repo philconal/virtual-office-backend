@@ -39,25 +39,34 @@ class PgListener implements SmartLifecycle {
     }
 
     @Override
+    public int getPhase() {
+        return Integer.MAX_VALUE - 2048;
+    }
+
+    @Override
     public boolean isRunning() {
         return running;
     }
 
     private void loop() {
         long backoff = 200;
+        boolean failed = false;
         while (running) {
             try (Connection c = dataSource.getConnection(); var st = c.createStatement()) {
                 st.execute("LISTEN office_events");
                 st.execute("LISTEN office_presence");
                 var pg = c.unwrap(PGConnection.class);
                 backoff = 200;
+                if (failed) hub.resync();
+                failed = false;
                 while (running) {
                     var received = pg.getNotifications(1000);
-                    if (received == null) st.execute("SELECT 1");
+                    if (received.length == 0) st.execute("SELECT 1");
                     else for (var n : received) dispatch(n.getName(), n.getParameter());
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 if (!running) return;
+                failed = true;
                 log.warn("LISTEN connection lost, retrying in {} ms: {}", backoff, e.toString());
                 try {
                     Thread.sleep(backoff);
