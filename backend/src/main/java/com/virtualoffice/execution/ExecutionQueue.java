@@ -28,7 +28,7 @@ public class ExecutionQueue {
     public record Claimed(UUID executionId, UUID taskId, UUID workspaceId, String agentId, String input, Map<String, Object> config,
             Map<String, Connections.Secret> connections, Resume resume) { }
 
-    private record Stored(UUID workspaceId, OfficeEvent event) { }
+    record Stored(UUID workspaceId, OfficeEvent event) { }
 
     private static final Set<String> WORKER_TYPES = Set.of(
             "AGENT_MESSAGE", "AGENT_TOOL_STARTED", "AGENT_TOOL_COMPLETED", "TASK_COMPLETED", "TASK_FAILED");
@@ -58,7 +58,7 @@ public class ExecutionQueue {
                         WHERE e.id = (
                           SELECT q.id FROM agent_executions q
                           WHERE q.status = 'queued'
-                            AND NOT EXISTS (SELECT 1 FROM agent_executions r WHERE r.agent_id = q.agent_id AND r.status = 'running')
+                            AND NOT EXISTS (SELECT 1 FROM agent_executions r WHERE r.agent_id = q.agent_id AND r.status IN ('running', 'waiting_approval'))
                           ORDER BY q.created_at
                           FOR UPDATE SKIP LOCKED
                           LIMIT 1)
@@ -92,10 +92,19 @@ public class ExecutionQueue {
                     emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
                     return null;
                 }
+                Resume resume = db.sql("""
+                        UPDATE agent_approvals SET resumed_at = now()
+                        WHERE id = (SELECT p.id FROM agent_approvals p
+                                    WHERE p.execution_id = ? AND p.status <> 'pending' AND p.resumed_at IS NULL
+                                    ORDER BY p.decided_at DESC LIMIT 1)
+                        RETURNING id, status, reason""").param(id)
+                        .query((rs, i) -> new Resume(rs.getObject("id", UUID.class),
+                                rs.getString("status").equals("approved") ? "approve" : "reject", rs.getString("reason")))
+                        .optional().orElse(null);
                 emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "working"));
                 emit(events, id, "TASK_STARTED", Map.of("input", t.get("input")));
                 return new Claimed(id, taskId, workspaceId, (String) t.get("slug"), (String) t.get("input"),
-                        config, secrets, null);
+                        config, secrets, resume);
             });
         } catch (DuplicateKeyException e) {
             return Optional.empty();
@@ -169,7 +178,7 @@ public class ExecutionQueue {
                 .params(status, value == null ? null : value.toString(), taskId).update();
     }
 
-    private String emit(List<Stored> out, UUID executionId, String type, Map<String, Object> payload) {
+    String emit(List<Stored> out, UUID executionId, String type, Map<String, Object> payload) {
         var row = db.sql("""
                 WITH ins AS (INSERT INTO execution_events (execution_id, type, payload) VALUES (:e, :t, CAST(:p AS jsonb))
                              RETURNING id, created_at)
@@ -182,7 +191,7 @@ public class ExecutionQueue {
         return eventId;
     }
 
-    private void publish(List<Stored> events) {
+    void publish(List<Stored> events) {
         events.forEach(s -> hub.publish(s.workspaceId(), s.event()));
     }
 }

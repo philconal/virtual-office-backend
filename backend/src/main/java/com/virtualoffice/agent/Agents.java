@@ -79,8 +79,9 @@ public class Agents {
     public List<AgentView> list(UUID workspaceId) {
         return db.sql("""
                 SELECT a.slug AS id, a.name, a.role, a.avatar,
-                  CASE WHEN EXISTS (SELECT 1 FROM agent_executions e WHERE e.agent_id = a.id AND e.status = 'running')
-                       THEN 'working' ELSE 'idle' END AS status
+                  CASE WHEN EXISTS (SELECT 1 FROM agent_executions e WHERE e.agent_id = a.id AND e.status = 'running') THEN 'working'
+                       WHEN EXISTS (SELECT 1 FROM agent_executions e WHERE e.agent_id = a.id AND e.status = 'waiting_approval') THEN 'waiting'
+                       ELSE 'idle' END AS status
                 FROM agents a WHERE a.workspace_id = :w ORDER BY a.slug""")
                 .param("w", workspaceId).query(AgentView.class).list();
     }
