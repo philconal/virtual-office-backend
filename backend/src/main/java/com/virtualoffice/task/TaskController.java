@@ -1,6 +1,7 @@
 package com.virtualoffice.task;
 
 import com.virtualoffice.auth.CurrentUser;
+import com.virtualoffice.execution.ExecutionQueue;
 import com.virtualoffice.workspace.Workspaces;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -29,9 +30,11 @@ class TaskController {
     }
 
     private final Tasks tasks;
+    private final ExecutionQueue queue;
     private final Workspaces workspaces;
 
-    TaskController(Tasks tasks, Workspaces workspaces) {
+    TaskController(Tasks tasks, ExecutionQueue queue, Workspaces workspaces) {
+        this.queue = queue;
         this.tasks = tasks;
         this.workspaces = workspaces;
     }
@@ -41,6 +44,11 @@ class TaskController {
     Map<String, UUID> create(@AuthenticationPrincipal Jwt jwt, @PathVariable String id, @Valid @RequestBody TaskIn in) {
         var cu = CurrentUser.from(jwt, workspaces);
         return Map.of("taskId", tasks.create(cu.workspaceId(), cu.userId(), id, in.text()));
+    }
+
+    @PostMapping("/api/tasks/{id}/cancel")
+    Map<String, String> cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return Map.of("taskId", id.toString(), "status", queue.cancel(CurrentUser.from(jwt, workspaces).workspaceId(), id));
     }
 
     @GetMapping("/api/tasks")

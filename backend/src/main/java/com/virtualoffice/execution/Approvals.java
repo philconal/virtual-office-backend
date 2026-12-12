@@ -40,7 +40,7 @@ public class Approvals {
         UUID id = tx.execute(s -> {
             boolean paused = db.sql("""
                     UPDATE agent_executions SET status = 'waiting_approval', worker_id = NULL, claimed_at = NULL, attempts = 0
-                    WHERE id = ? AND status = 'running' AND worker_id = ?""")
+                    WHERE id = ? AND status = 'running' AND worker_id = ? AND cancel_requested_at IS NULL""")
                     .params(executionId, workerId).update() == 1;
             if (!paused) {
                 boolean exists = db.sql("SELECT EXISTS (SELECT 1 FROM agent_executions WHERE id = ?)")

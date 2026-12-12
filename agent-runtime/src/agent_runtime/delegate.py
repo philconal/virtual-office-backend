@@ -22,5 +22,7 @@ async def run_delegate(ctx, agent_id: str, task: str) -> str:
             return child["result"] or ""
         if child["status"] == "failed":
             return f"Error: {agent_id} failed: {child['error']}"
+        if child["status"] == "cancelled":
+            return f"Error: {agent_id} was cancelled"
         await ctx.sleep(1)
     return f"Error: {agent_id} did not finish in 15 minutes"

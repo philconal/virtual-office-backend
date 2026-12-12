@@ -42,9 +42,8 @@ class InternalController {
     }
 
     @PostMapping("/internal/executions/{id}/heartbeat")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    void heartbeat(@PathVariable UUID id, @Valid @RequestBody WorkerIn in) {
-        queue.heartbeat(id, in.workerId());
+    ResponseEntity<Map<String, Boolean>> heartbeat(@PathVariable UUID id, @Valid @RequestBody WorkerIn in) {
+        return queue.heartbeat(id, in.workerId()) ? ResponseEntity.ok(Map.of("cancel", true)) : ResponseEntity.noContent().build();
     }
 
     @PostMapping("/internal/executions/{id}/events")

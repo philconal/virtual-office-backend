@@ -33,7 +33,7 @@ public class ExecutionQueue {
     record Stored(UUID workspaceId, OfficeEvent event) { }
 
     private static final Set<String> WORKER_TYPES = Set.of(
-            "AGENT_MESSAGE", "AGENT_TOOL_STARTED", "AGENT_TOOL_COMPLETED", "TASK_COMPLETED", "TASK_FAILED");
+            "AGENT_MESSAGE", "AGENT_TOOL_STARTED", "AGENT_TOOL_COMPLETED", "TASK_COMPLETED", "TASK_FAILED", "TASK_CANCELLED");
 
     private final JdbcClient db;
     private final TransactionTemplate tx;
@@ -89,7 +89,7 @@ public class ExecutionQueue {
                 } catch (RuntimeException e) {
                     String error = Set.of("cannot decrypt connection", "connection not found").contains(e.getMessage())
                             ? e.getMessage() : "invalid execution config";
-                    finish(id, "failed", "error", error);
+                    finish(id, List.of("running"), "failed", "error", error);
                     emit(events, id, "TASK_FAILED", Map.of("error", error));
                     emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
                     return null;
@@ -115,8 +115,8 @@ public class ExecutionQueue {
         return Optional.ofNullable(claimed);
     }
 
-    public void heartbeat(UUID executionId, String workerId) {
-        touch(executionId, workerId);
+    public boolean heartbeat(UUID executionId, String workerId) {
+        return touch(executionId, workerId);
     }
 
     public String record(UUID executionId, String workerId, String type, Map<String, Object> payload) {
@@ -125,10 +125,15 @@ public class ExecutionQueue {
         String eventId = tx.execute(s -> {
             touch(executionId, workerId);
             String id = emit(events, executionId, type, payload);
-            boolean completed = type.equals("TASK_COMPLETED");
-            if (completed || type.equals("TASK_FAILED")) {
-                finish(executionId, completed ? "completed" : "failed", completed ? "result" : "error",
-                        payload.get(completed ? "result" : "error"));
+            String status = switch (type) {
+                case "TASK_COMPLETED" -> "completed";
+                case "TASK_FAILED" -> "failed";
+                case "TASK_CANCELLED" -> "cancelled";
+                default -> null;
+            };
+            if (status != null) {
+                String column = status.equals("completed") ? "result" : "error";
+                finish(executionId, List.of("running"), status, column, payload.get(column));
                 emit(events, executionId, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
             }
             return id;
@@ -142,6 +147,13 @@ public class ExecutionQueue {
         var events = new ArrayList<Stored>();
         tx.executeWithoutResult(s -> {
             for (var r : db.sql("""
+                    SELECT id FROM agent_executions
+                    WHERE status = 'running' AND cancel_requested_at < now() - interval '60 seconds'
+                    FOR UPDATE""").query().listOfRows()) {
+                UUID id = (UUID) r.get("id");
+                if (finish(id, List.of("running"), "cancelled", "error", null)) cancelled(events, id);
+            }
+            for (var r : db.sql("""
                     UPDATE agent_executions SET status = 'queued', worker_id = NULL, claimed_at = NULL
                     WHERE status = 'running' AND attempts < 3 AND claimed_at < now() - interval '120 seconds'
                     RETURNING id, task_id""").query().listOfRows()) {
@@ -154,7 +166,7 @@ public class ExecutionQueue {
                     FOR UPDATE""").query().listOfRows()) {
                 UUID id = (UUID) r.get("id");
                 String error = "worker lease expired";
-                finish(id, "failed", "error", error);
+                finish(id, List.of("running"), "failed", "error", error);
                 emit(events, id, "TASK_FAILED", Map.of("error", error));
                 emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
             }
@@ -162,22 +174,66 @@ public class ExecutionQueue {
         publish(events);
     }
 
-    private void touch(UUID executionId, String workerId) {
-        int n = db.sql("UPDATE agent_executions SET claimed_at = now() WHERE id = ? AND status = 'running' AND worker_id = ?")
-                .params(executionId, workerId).update();
-        if (n == 0) {
+    private boolean touch(UUID executionId, String workerId) {
+        var cancel = db.sql("""
+                UPDATE agent_executions SET claimed_at = now() WHERE id = ? AND status = 'running' AND worker_id = ?
+                RETURNING cancel_requested_at IS NOT NULL""")
+                .params(executionId, workerId).query(Boolean.class).optional();
+        if (cancel.isEmpty()) {
             boolean exists = db.sql("SELECT EXISTS (SELECT 1 FROM agent_executions WHERE id = ?)")
                     .param(executionId).query(Boolean.class).single();
             throw new ResponseStatusException(exists ? HttpStatus.CONFLICT : HttpStatus.NOT_FOUND,
                     exists ? "execution is not running for this worker" : "no execution " + executionId);
         }
+        return cancel.get();
     }
 
-    private void finish(UUID executionId, String status, String column, Object value) {
-        UUID taskId = db.sql("UPDATE agent_executions SET status = ?, finished_at = now() WHERE id = ? RETURNING task_id")
-                .params(status, executionId).query(UUID.class).single();
-        db.sql("UPDATE tasks SET status = ?, " + column + " = ?, finished_at = now() WHERE id = ?")
-                .params(status, value == null ? null : value.toString(), taskId).update();
+    private boolean finish(UUID executionId, List<String> from, String status, String column, Object value) {
+        var taskId = db.sql("UPDATE agent_executions SET status = :s, finished_at = now() WHERE id = :i AND status IN (:f) RETURNING task_id")
+                .param("s", status).param("i", executionId).param("f", from).query(UUID.class).optional();
+        taskId.ifPresent(t -> db.sql("UPDATE tasks SET status = ?, " + column + " = ?, finished_at = now() WHERE id = ?")
+                .params(status, value == null ? null : value.toString(), t).update());
+        return taskId.isPresent();
+    }
+
+    private void cancelled(List<Stored> events, UUID executionId) {
+        emit(events, executionId, "TASK_CANCELLED", Map.of());
+        emit(events, executionId, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
+    }
+
+    public String cancel(UUID workspaceId, UUID taskId) {
+        var events = new ArrayList<Stored>();
+        String status = tx.execute(s -> {
+            var tree = db.sql("""
+                    WITH RECURSIVE tree AS (
+                      SELECT id, 0 AS depth FROM tasks WHERE id = :t AND workspace_id = :w
+                      UNION ALL SELECT c.id, tree.depth + 1 FROM tasks c JOIN tree ON c.parent_task_id = tree.id)
+                    SELECT e.id FROM tree JOIN agent_executions e ON e.task_id = tree.id ORDER BY tree.depth""")
+                    .param("t", taskId).param("w", workspaceId).query(UUID.class).list();
+            if (tree.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no task " + taskId);
+            if (!cancelOne(events, tree.get(0))) throw new ResponseStatusException(HttpStatus.CONFLICT, "task already finished");
+            tree.stream().skip(1).forEach(id -> cancelOne(events, id));
+            return db.sql("SELECT status FROM tasks WHERE id = ?").param(taskId).query(String.class).single();
+        });
+        publish(events);
+        return status.equals("cancelled") ? status : "cancelling";
+    }
+
+    private boolean cancelOne(List<Stored> events, UUID id) {
+        if (finish(id, List.of("queued"), "cancelled", "error", null)) {
+            emit(events, id, "TASK_CANCELLED", Map.of());
+            return true;
+        }
+        if (finish(id, List.of("waiting_approval"), "cancelled", "error", null)) {
+            for (UUID approval : db.sql("""
+                    UPDATE agent_approvals SET status = 'rejected', reason = 'task cancelled', decided_at = now()
+                    WHERE execution_id = ? AND status = 'pending' RETURNING id""").param(id).query(UUID.class).list())
+                emit(events, id, "APPROVAL_DECIDED", Map.of("approvalId", approval.toString(), "decision", "reject"));
+            cancelled(events, id);
+            return true;
+        }
+        return db.sql("UPDATE agent_executions SET cancel_requested_at = coalesce(cancel_requested_at, now()) WHERE id = ? AND status = 'running'")
+                .param(id).update() == 1;
     }
 
     String emit(List<Stored> out, UUID executionId, String type, Map<String, Object> payload) {

@@ -25,12 +25,17 @@ class Lease:
         self.client = client
         self.execution_id = execution_id
         self.lost = asyncio.Event()
+        self.cancelled = False
         self.task = None
 
     def lose(self):
         self.lost.set()
         if self.task:
             self.task.cancel()
+
+    def cancel(self):
+        self.cancelled = True
+        self.task.cancel()
 
     async def event(self, type, payload):
         if self.lost.is_set():
@@ -59,7 +64,11 @@ class Worker:
         while True:
             await self.sleep(self.heartbeat_s)
             try:
-                if not await self.client.heartbeat(lease.execution_id):
+                beat = await self.client.heartbeat(lease.execution_id)
+                if beat == "cancel":
+                    lease.cancel()
+                    return
+                if not beat:
                     lease.lose()
                     return
             except httpx.HTTPStatusError as e:
@@ -75,7 +84,12 @@ class Worker:
         lease.task = asyncio.current_task()
         beat = asyncio.create_task(self._heartbeats(lease))
         try:
-            await self.run(claimed, lease)
+            try:
+                await self.run(claimed, lease)
+            except asyncio.CancelledError:
+                if not lease.cancelled:
+                    raise
+                await lease.event("TASK_CANCELLED", {})
         except Exception:
             log.exception("execution %s crashed", claimed.execution_id)
         finally:

@@ -71,7 +71,7 @@ class BackendClient:
         r = await self._send(
             "POST", f"/internal/executions/{execution_id}/heartbeat", {"workerId": self.worker_id}, timeout=10, idempotent=True
         )
-        return r.status_code != 409
+        return "cancel" if r.status_code == 200 else r.status_code != 409
 
     async def event(self, execution_id, type, payload):
         r = await self._send(
