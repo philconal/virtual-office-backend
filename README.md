@@ -122,7 +122,7 @@ Internal endpoints only ever get added to; when the worker needs a new one, depl
 
 `backend.yml` (`backend/`: `mvn -B verify`) and `worker.yml` (`agent-runtime/`: `uv run pytest`), each triggered only by
 changes under its own folder; `edge.yml` (`deploy/`: shellcheck, compose config, `caddy validate`). On `main` each
-pushes `ghcr.io/philconal/vo-<backend|worker>:<sha>` and `latest`, then, when the repo variable `DEPLOY_HOST` is set,
+pushes `ghcr.io/philconal/vo-<backend|worker>:<sha>` (no `latest`), then, when the repo variable `DEPLOY_HOST` is set,
 SSHes to it and runs `deploy/deploy.sh <backend|worker|edge> <sha>` in `$DEPLOY_PATH/virtual-office-backend`.
 `backend.yml` can also be run by hand (Actions → backend → Run workflow on `main`) to rebuild with the latest kit and
 redeploy.

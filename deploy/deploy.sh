@@ -39,7 +39,7 @@ if [ "$svc" = all ]; then
   exit
 fi
 
-[ -f tags.env ] || { echo "tags.env missing: run deploy.sh all latest first" >&2; exit 1; }
+[ -f tags.env ] || { echo "tags.env missing: run deploy.sh all <sha> first" >&2; exit 1; }
 
 if [ "$svc" = edge ]; then
   # edge chạy caddy:2, không có tag riêng, giữ TLS và mọi WebSocket: chỉ tạo lại container khi Caddyfile khác bản đã
@@ -76,7 +76,7 @@ v=$(var "$svc")
 old=$(sed -n "s/^$v=//p" tags.env)
 is_commit() { git cat-file -e "$1^{commit}" 2>/dev/null; }
 # chạy lại một run CD cũ không được âm thầm lùi phiên bản; rollback có chủ đích thì FORCE=1.
-# tag không phải commit của repo này (latest, local) thì không so được, deploy như thường
+# tag không phải commit của repo này (local) thì không so được, deploy như thường
 if [ -z "${FORCE:-}" ] && [ -n "$old" ] && [ "$new" != "$old" ] &&
   is_commit "$new" && is_commit "$old" && git merge-base --is-ancestor "$new" "$old"; then
   echo "skip $svc $new: older than running $old (FORCE=1 to roll back)"

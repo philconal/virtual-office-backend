@@ -1,7 +1,8 @@
 # Runbook
 
 Virtual Office chạy thành **2 phần deploy độc lập**, mỗi phần một repo, một compose project, một domain và chứng chỉ TLS
-riêng; có thể cùng hoặc khác máy:
+riêng. Mỗi phần tự giữ cổng 80/443 (lấy chứng chỉ), nên chạy trên **hai máy khác nhau**: máy API (repo này) và máy web
+(hoặc đưa web lên một static host):
 
 | Repo | Chạy gì | Domain | Image |
 |---|---|---|---|
@@ -21,25 +22,32 @@ trình duyệt ─▶ https://WEB_DOMAIN  web (SPA, CSP connect-src https://API_
 - Kit 3D nằm trong image backend (`COPY --from=ghcr.io/philconal/vo-kit:latest`), backend phục vụ ở `/kit/*`
   (`Cache-Control: max-age=300`, có CORS). Đổi kit chỉ tới prod ở lần build + deploy backend kế tiếp: push vào
   `backend/`, hoặc tab Actions của repo này → `backend` → "Run workflow" trên `main` (build lại với kit mới nhất rồi deploy).
+  Image kit lấy qua build arg `KIT_IMAGE` (mặc định `ghcr.io/philconal/vo-kit:latest`). Build tại máy không truy cập được
+  GHCR: build image kit từ `virtual-office-kit` trước, rồi `docker build --build-arg KIT_IMAGE=<image kit tại máy> backend`
+  (hoặc `docker compose build --build-arg KIT_IMAGE=...`).
+- Image `vo-backend`, `vo-worker` chỉ có tag sha (CI không đẩy `latest`), nên mọi lệnh deploy dùng sha cụ thể.
 
-Mọi lệnh dưới đây chạy trong thư mục `deploy/` của bản clone tương ứng trên máy chủ (`$DEPLOY_PATH/<tên repo>`).
+Mọi lệnh dưới đây chạy trong thư mục `deploy/` của bản clone tương ứng trên máy của phần đó (`$DEPLOY_PATH/<tên repo>`).
 Viết tắt cho backend: `dc="docker compose -f docker-compose.prod.yml --env-file .env --env-file tags.env"`;
 cho web: `dc="docker compose --env-file .env --env-file tags.env"`.
 Tag image đang chạy nằm ở `tags.env` (`BACKEND_TAG`, `WORKER_TAG` / `WEB_TAG`), do `deploy.sh` ghi; đừng sửa tay khi đang có deploy chạy.
 
 ## Cài đặt lần đầu
 
-1. Máy chủ: cài Docker, mở cổng 80 và 443 (UDP 443 cho HTTP/3). DNS của `API_DOMAIN` và `WEB_DOMAIN` trỏ A/AAAA về
-   máy chạy phần đó. Mỗi phần tự giữ cổng 80/443 để lấy chứng chỉ, nên hai phần chạy trên hai máy (`HTTP_PORT`,
-   `HTTPS_PORT` trong `.env` chỉ để thử tại máy).
-2. Backend:
+1. Hai máy (máy API, máy web): cài Docker, mở cổng 80 và 443 (UDP 443 cho HTTP/3). DNS của `API_DOMAIN` trỏ A/AAAA về
+   máy API, `WEB_DOMAIN` về máy web. Mỗi phần tự giữ cổng 80/443 để lấy chứng chỉ, nên không chạy chung một máy
+   (`HTTP_PORT`, `HTTPS_PORT` trong `.env` chỉ để thử tại máy).
+2. Backend, trên máy API. `<sha>` là commit mới nhất trên `main` đã có cả hai image (cả `backend` và `worker` xanh ở
+   commit đó; hai workflow lọc theo thư mục nên commit chỉ đổi một thư mục chỉ có một image). Kiểm tra:
+   `docker manifest inspect ghcr.io/philconal/vo-backend:<sha>` và `vo-worker:<sha>`. Bản mới hơn chỉ có một image thì
+   sau bước này chạy thêm `./deploy.sh backend <sha mới>` hoặc `./deploy.sh worker <sha mới>`.
    ```bash
    git clone https://github.com/philconal/virtual-office-backend $DEPLOY_PATH/virtual-office-backend
    cd $DEPLOY_PATH/virtual-office-backend/deploy
    cp .env.example .env && chmod 600 .env   # API_DOMAIN, APP_CORS_ORIGINS=https://WEB_DOMAIN, secret (xem chú thích trong file)
-   ./deploy.sh all latest                   # tạo tags.env, dựng postgres, backup, backend, worker, edge
+   ./deploy.sh all <sha>                    # tạo tags.env, dựng postgres, backup, backend, worker, edge
    ```
-3. Web (repo `virtual-office-web`): đặt biến repo `VITE_API_URL=https://API_DOMAIN` trước khi build image, rồi
+3. Web (repo `virtual-office-web`), trên máy web: đặt biến repo `VITE_API_URL=https://API_DOMAIN` trước khi build image, rồi
    ```bash
    git clone https://github.com/philconal/virtual-office-web $DEPLOY_PATH/virtual-office-web
    cd $DEPLOY_PATH/virtual-office-web/deploy
@@ -51,16 +59,19 @@ Tag image đang chạy nằm ở `tags.env` (`BACKEND_TAG`, `WORKER_TAG` / `WEB_
    backend kéo `vo-kit:latest` cũng nhờ vậy; nếu sau này đổi package sang Private thì phải cấp quyền đọc cho repo
    `virtual-office-backend` ở "Manage Actions access" của `vo-kit` và `docker login ghcr.io` trên máy chủ.
 
-### Chuyển từ monorepo `virtual-office` (một compose project `deploy`, edge chung)
+### Chuyển từ monorepo `virtual-office` (một VPS, một compose project `deploy`, edge chung)
 
+Bản cũ chạy cả web và API trên một VPS; bản mới tách ra máy API và máy web (máy cũ có thể dùng lại làm một trong hai).
 Volume đổi tên theo project mới (`virtual-office-backend_pgdata`…), nên chuyển dữ liệu bằng dump:
 
 1. Trên bản cũ: `docker compose -f docker-compose.prod.yml --env-file .env --env-file tags.env exec backup /backup.sh now`,
    chép file `backups/daily-*.dump` mới nhất ra chỗ an toàn.
-2. Dừng bản cũ (giải phóng cổng 80/443 và subnet `172.28.0.0/24`): `docker compose ... down` (giữ volume tới khi xong).
-3. Cài backend như trên, rồi `./restore.sh <file dump>`; cài web.
-4. Đổi DNS: domain cũ (một host cho cả web và API) giờ là `WEB_DOMAIN`, thêm `API_DOMAIN` mới. Kiểm tra xong mới
-   `docker volume rm` các volume của project cũ.
+2. Dừng bản cũ: `docker compose ... down` (giữ volume tới khi xong; nếu dùng lại máy cũ thì việc này cũng giải phóng
+   cổng 80/443 và subnet `172.28.0.0/24`).
+3. Máy API: trỏ DNS `API_DOMAIN` (mới) về máy này, cài backend như bước 2 ở trên (`./deploy.sh all <sha>`), chép file dump
+   sang rồi `./restore.sh <file dump>`.
+4. Máy web: domain cũ (một host cho cả web và API) giờ là `WEB_DOMAIN`; đổi DNS của nó sang máy web, cài web như bước 3.
+5. Kiểm tra xong mới `docker volume rm` các volume của project cũ (trên máy cũ).
 
 ## Deploy và rollback
 
@@ -72,12 +83,12 @@ Volume đổi tên theo project mới (`virtual-office-backend_pgdata`…), nên
   pháp, chỉ tạo lại container khi `Caddyfile` khác bản đã deploy (`Caddyfile.deployed`; tạo lại làm rớt mọi WebSocket),
   rồi gọi `https://<API_DOMAIN>/actuator/health` qua edge; không 2xx trong 120 s thì dựng lại bằng `Caddyfile` cũ và thoát
   mã 1. Chứng chỉ ở volume `caddy_data` giữ nguyên.
-- `./deploy.sh all latest` (backend): cùng một tag cho backend và worker, chờ health cả edge; lỗi thì trả lại
-  `tags.env` cũ. `all <sha>` chỉ dùng khi sha đó có đủ 2 image (hai workflow lọc theo thư mục, commit chỉ đổi `backend/` thì
+- `./deploy.sh all <sha>` (backend; cài lần đầu, khôi phục): cùng một tag cho backend và worker, chờ health cả edge; lỗi
+  thì trả lại `tags.env` cũ. Chỉ dùng sha có đủ 2 image (hai workflow lọc theo thư mục, commit chỉ đổi `backend/` thì
   không có image worker).
 - Bỏ qua sha cũ: tag mới là commit cũ hơn tag đang chạy (`git merge-base --is-ancestor` trên bản clone của chính repo đó)
   thì script thoát 0 không làm gì, để "Re-run jobs" một run CD cũ không âm thầm lùi bản. Tag không phải commit
-  (`latest`) thì không so. Lùi bản có chủ đích: `FORCE=1 ./deploy.sh <service> <sha cũ>` (tag đang chạy: `cat tags.env`).
+  (vd image build tại máy) thì không so. Lùi bản có chủ đích: `FORCE=1 ./deploy.sh <service> <sha cũ>` (tag đang chạy: `cat tags.env`).
 - Image luôn được kéo lại (`--pull always`): chạy lại workflow `backend` cho cùng sha đẩy image mới (kit mới) đè lên tag đó.
   Thử với image build tại máy thì `PULL=missing ./deploy.sh ...`.
 - Tag chỉ nhận `[A-Za-z0-9_.-]`. Mọi lần chạy `deploy.sh` (tay hay CD) của một repo xếp hàng bằng `flock` trên `deploy/.lock`.
@@ -96,16 +107,17 @@ Volume đổi tên theo project mới (`virtual-office-backend_pgdata`…), nên
 | `virtual-office-web` | `web.yml` | `web` |
 | `virtual-office-kit` | `kit.yml` | không: chỉ đẩy `vo-kit` |
 
-Push lên `main` → test xanh → image lên GHCR (tag sha và `latest`) → job `deploy` của chính workflow đó SSH vào
+Push lên `main` → test xanh → image lên GHCR (chỉ tag sha) → job `deploy` của chính workflow đó SSH vào
 `DEPLOY_HOST`, `cd $DEPLOY_PATH/<tên repo>`, giữ `flock deploy/.lock`, `git fetch origin main && git checkout --detach FETCH_HEAD`
 rồi `deploy/deploy.sh <service> <sha>`. Không repo nào gọi workflow của repo khác. Chưa đặt `DEPLOY_HOST` ở repo nào thì
 job deploy của repo đó bị bỏ qua. `concurrency` theo service (GitHub chỉ giữ một run chờ mỗi nhóm).
 
 Bật một lần, ở **mỗi repo deploy** (`virtual-office-backend`, `virtual-office-web`):
 
-1. Trên máy chủ, tạo user deploy thuộc nhóm `docker` và có quyền ghi bản clone. Sinh khoá riêng cho CI:
-   `ssh-keygen -t ed25519 -N '' -f vo-deploy`. Thêm `vo-deploy.pub` vào `~/.ssh/authorized_keys` của user đó, đứng đầu
-   dòng là `restrict ` (tắt port forwarding, agent, pty). Hai repo cùng máy thì dùng chung khoá được.
+1. Trên máy của repo đó (máy API cho backend, máy web cho web), tạo user deploy thuộc nhóm `docker` và có quyền ghi bản
+   clone. Sinh khoá riêng cho CI: `ssh-keygen -t ed25519 -N '' -f vo-deploy`. Thêm `vo-deploy.pub` vào
+   `~/.ssh/authorized_keys` của user đó, đứng đầu dòng là `restrict ` (tắt port forwarding, agent, pty). Hai repo deploy
+   lên hai máy nên `DEPLOY_HOST` và `DEPLOY_KNOWN_HOSTS` khác nhau; nên sinh một khoá cho mỗi máy.
 2. Settings → Environments → tạo `production` (có thể bật "Required reviewers" để mỗi lần deploy chờ bấm duyệt).
 3. Secrets cấp repo (hoặc của environment `production`): `DEPLOY_SSH_KEY` = nội dung file `vo-deploy`;
    `DEPLOY_KNOWN_HOSTS` = kết quả `ssh-keyscan -t ed25519 <host>` (đối chiếu fingerprint với

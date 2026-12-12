@@ -36,9 +36,8 @@ jobs:
         with:
           context: agent-runtime
           push: true
-          tags: |
-            ghcr.io/philconal/vo-worker:${{ github.sha }}
-            ghcr.io/philconal/vo-worker:latest
+          # chỉ tag sha, không đẩy latest: chạy lại một run cũ không được kéo latest về code cũ
+          tags: ghcr.io/philconal/vo-worker:${{ github.sha }}
 
 
   deploy:

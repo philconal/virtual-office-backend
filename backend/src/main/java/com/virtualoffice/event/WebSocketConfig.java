@@ -1,8 +1,10 @@
 package com.virtualoffice.event;
 
 import com.virtualoffice.workspace.Workspaces;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -23,8 +25,13 @@ class WebSocketConfig implements WebSocketConfigurer {
     private final JwtDecoder decoder;
     private final Workspaces workspaces;
     private final JdbcClient db;
+    private final String[] origins;
 
-    WebSocketConfig(EventHub hub, JwtDecoder decoder, Workspaces workspaces, JdbcClient db) {
+    // cùng danh sách origin với CORS (WebConfig). Rỗng = chỉ cùng origin; client không gửi Origin (vd client Java) được tính
+    // là cùng origin nên vẫn kết nối được
+    WebSocketConfig(EventHub hub, JwtDecoder decoder, Workspaces workspaces, JdbcClient db,
+            @Value("${app.cors-origins}") List<String> origins) {
+        this.origins = origins.stream().map(String::trim).filter(o -> !o.isEmpty()).toArray(String[]::new);
         this.db = db;
         this.hub = hub;
         this.decoder = decoder;
@@ -57,6 +64,6 @@ class WebSocketConfig implements WebSocketConfigurer {
 
             @Override
             public void afterHandshake(ServerHttpRequest req, ServerHttpResponse res, WebSocketHandler h, Exception ex) { }
-        }).setAllowedOriginPatterns("*");
+        }).setAllowedOrigins(origins);
     }
 }
