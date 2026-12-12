@@ -36,7 +36,8 @@ public class Tasks {
         var row = db.sql("""
                 SELECT t.id, t.workspace_id, a.slug FROM agent_executions e
                 JOIN tasks t ON t.id = e.task_id JOIN agents a ON a.id = t.agent_id
-                WHERE e.id = ? AND e.status = 'running' AND e.worker_id = ?""")
+                WHERE e.id = ? AND e.status = 'running' AND e.worker_id = ?
+                FOR UPDATE OF e""")
                 .params(parentExecutionId, workerId).query().listOfRows();
         if (row.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT, "parent execution is not running for this worker");
         UUID parentTask = (UUID) row.get(0).get("id");

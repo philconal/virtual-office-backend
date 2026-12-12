@@ -57,6 +57,21 @@ class DelegationApiTest extends IntegrationTest {
         assertThat(row.get("workspace_id")).isEqualTo(workspace());
         assertThat(row.get("status")).isEqualTo("queued");
         assertThat(delegate(parent, "w1", "nope").getStatusCode().value()).isEqualTo(404);
+        assertThat(db.sql("SELECT config_snapshot->'delegates' FROM agent_executions WHERE task_id = ?").param(taskId(res))
+                .query(String.class).single()).isEqualTo("[\"assistant\", \"research\"]");
+    }
+
+    @Test void childStaysInParentWorkspace() {
+        UUID other = db.sql("INSERT INTO workspaces (name) VALUES ('other') RETURNING id").query(UUID.class).single();
+        db.sql("""
+                INSERT INTO agents (workspace_id, slug, name, role, avatar, system_prompt, model, temperature)
+                VALUES (?, 'coding', 'X', 'r', 'robot', 'p', 'demo', 0.5)""").param(other).update();
+        UUID parent = claimed("assistant", "w1");
+        UUID child = taskId(delegate(parent, "w1", "coding"));
+        assertThat(db.sql("SELECT workspace_id FROM tasks WHERE id = ?").param(child).query(UUID.class).single()).isEqualTo(workspace());
+        assertThat(db.sql("SELECT count(*) FROM tasks t JOIN agents a ON a.id = t.agent_id WHERE a.workspace_id = ?")
+                .param(other).query(Integer.class).single()).isZero();
+        db.sql("DELETE FROM workspaces WHERE id = ?").param(other).update();
     }
 
     @Test void snapshotListsDelegates() {
