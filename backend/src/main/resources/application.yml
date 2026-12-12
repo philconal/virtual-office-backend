@@ -9,6 +9,7 @@ app:
   admin-email: ${ADMIN_EMAIL:}
   admin-password: ${ADMIN_PASSWORD:}
   master-key: ${MASTER_KEY}
+  trusted-proxies: ${APP_TRUSTED_PROXIES:}
   pricing:
     claude-opus-5-5: { input: 4, output: 20, cache-read: 0.20 }
     claude-sonnet-5-5: { input: 2, output: 10, cache-read: 0.10 }
@@ -18,4 +19,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,metrics
+  endpoint:
+    health:
+      show-components: always

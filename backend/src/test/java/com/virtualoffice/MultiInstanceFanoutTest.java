@@ -54,6 +54,12 @@ class MultiInstanceFanoutTest extends IntegrationTest {
         String next() throws InterruptedException {
             return messages.poll(5, SECONDS);
         }
+
+        String nextTaskEvent(long timeoutMs) throws InterruptedException {
+            for (String m; (m = messages.poll(timeoutMs, MILLISECONDS)) != null; )
+                if (!JsonPath.<String>read(m, "$.type").startsWith("USER_")) return m;
+            return null;
+        }
     }
 
     private Client connect(int port, String token, UUID workspace) throws Exception {
@@ -93,12 +99,12 @@ class MultiInstanceFanoutTest extends IntegrationTest {
         var onA = connect(port, tokens.issue(adminId()).token(), workspace());
         tasks.create(workspace(), adminId(), "coding", "fan out");
         postInternal("/internal/executions/claim", Map.of("workerId", "w1"));
-        assertThat(JsonPath.<String>read(onB.next(), "$.type")).isEqualTo("AGENT_STATUS_CHANGED");
-        assertThat(JsonPath.<String>read(onB.next(), "$.type")).isEqualTo("TASK_STARTED");
-        assertThat(JsonPath.<String>read(onA.next(), "$.type")).isEqualTo("AGENT_STATUS_CHANGED");
-        assertThat(JsonPath.<String>read(onA.next(), "$.type")).isEqualTo("TASK_STARTED");
-        assertThat(onA.messages().poll(500, MILLISECONDS)).isNull();
-        assertThat(onB.messages().poll(500, MILLISECONDS)).isNull();
+        assertThat(JsonPath.<String>read(onB.nextTaskEvent(5000), "$.type")).isEqualTo("AGENT_STATUS_CHANGED");
+        assertThat(JsonPath.<String>read(onB.nextTaskEvent(5000), "$.type")).isEqualTo("TASK_STARTED");
+        assertThat(JsonPath.<String>read(onA.nextTaskEvent(5000), "$.type")).isEqualTo("AGENT_STATUS_CHANGED");
+        assertThat(JsonPath.<String>read(onA.nextTaskEvent(5000), "$.type")).isEqualTo("TASK_STARTED");
+        assertThat(onA.nextTaskEvent(500)).isNull();
+        assertThat(onB.nextTaskEvent(500)).isNull();
         onA.session().close();
         onB.session().close();
     }
@@ -138,7 +144,9 @@ class MultiInstanceFanoutTest extends IntegrationTest {
         long deadline = System.currentTimeMillis() + 5000;
         while (received == null && System.currentTimeMillis() < deadline) {
             queue.publishWorkspace(workspace(), "PING", null, Map.of());
-            received = fresh.messages().poll(250, MILLISECONDS);
+            // MISSED có thể tới muộn: NOTIFY của nó tới B sau khi fresh đã kết nối. Chỉ cần sự kiện chảy lại, nên chờ PING.
+            String m = fresh.messages().poll(250, MILLISECONDS);
+            if (m != null && "PING".equals(JsonPath.read(m, "$.type"))) received = m;
         }
         assertThat(received).isNotNull();
         assertThat(JsonPath.<String>read(received, "$.type")).isEqualTo("PING");

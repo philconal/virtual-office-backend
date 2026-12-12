@@ -1,6 +1,7 @@
 package com.virtualoffice.auth;
 
 import com.virtualoffice.workspace.Workspaces;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.util.Map;
@@ -25,20 +26,24 @@ class AuthController {
     private final PasswordEncoder encoder;
     private final TokenService tokens;
     private final Workspaces workspaces;
+    private final LoginRateLimiter limiter;
     private final String dummyHash;
 
-    AuthController(JdbcClient db, PasswordEncoder encoder, TokenService tokens, Workspaces workspaces) {
+    AuthController(JdbcClient db, PasswordEncoder encoder, TokenService tokens, Workspaces workspaces, LoginRateLimiter limiter) {
         this.db = db;
         this.encoder = encoder;
         this.tokens = tokens;
         this.workspaces = workspaces;
+        this.limiter = limiter;
         this.dummyHash = encoder.encode("dummy");
     }
 
     @PostMapping("/api/auth/login")
-    TokenService.Token login(@Valid @RequestBody LoginRequest req) {
+    TokenService.Token login(@Valid @RequestBody LoginRequest req, HttpServletRequest http) {
+        String email = req.email().strip().toLowerCase();
+        limiter.check(limiter.clientIp(http), email);
         var user = db.sql("SELECT id, password_hash FROM users WHERE email = :e")
-                .param("e", req.email().strip().toLowerCase()).query(UserRow.class).optional();
+                .param("e", email).query(UserRow.class).optional();
         boolean ok = encoder.matches(req.password(), user.map(UserRow::passwordHash).orElse(dummyHash));
         if (user.isEmpty() || !ok)
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Sai email hoặc mật khẩu");
