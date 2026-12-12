@@ -90,7 +90,7 @@ public final class WorkflowSteps {
             String id = s.id();
             if (id == null || !ID.matcher(id).matches()) throw new InvalidStep(i, id, "id: 1–40 ký tự a-z, 0-9, _ hoặc -");
             if (!ids.add(id)) throw new InvalidStep(i, id, "id bị trùng");
-            var allowed = MENU.get(s.type());
+            var allowed = s.type() == null ? null : MENU.get(s.type());
             if (allowed == null) throw new InvalidStep(i, id, "loại bước không hợp lệ, cần một trong " + String.join(", ", TYPES));
             String label = s.label() == null ? "" : s.label().strip();
             if (label.isEmpty() || label.length() > 80) throw new InvalidStep(i, id, "label: 1–80 ký tự");
@@ -127,7 +127,7 @@ public final class WorkflowSteps {
             // Jackson đọc 3.5 thành Double: chỉ nhận số nguyên thật, không làm tròn ngầm.
             case Int(int min, int max, Integer def) -> (v instanceof Integer || v instanceof Long)
                     && ((Number) v).longValue() >= min && ((Number) v).longValue() <= max ? null : "cần số nguyên " + min + "–" + max;
-            case OneOf(Set<String> values, String def) -> values.contains(v) ? null : "cần một trong " + String.join(", ", values);
+            case OneOf(Set<String> values, String def) -> v instanceof String str && values.contains(str) ? null : "cần một trong " + String.join(", ", values);
             case Text(int max) -> v instanceof String t && t.length() <= max ? null : "chuỗi tối đa " + max + " ký tự";
             case Labels(int maxItems, int maxLength) -> v instanceof List<?> l && l.size() <= maxItems
                     && l.stream().allMatch(x -> x instanceof String t && !t.isBlank() && t.length() <= maxLength)

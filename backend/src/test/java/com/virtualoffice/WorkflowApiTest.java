@@ -43,7 +43,9 @@ class WorkflowApiTest extends IntegrationTest {
     }
 
     private static Map<String, Object> step(String id, String type, Map<String, Object> options) {
-        return Map.of("id", id, "type", type, "label", "Bước " + id, "options", options);
+        var step = new HashMap<String, Object>(Map.of("id", id, "label", "Bước " + id, "options", options));
+        step.put("type", type);
+        return step;
     }
 
     private static Map<String, Object> wf(String name, List<Map<String, Object>> steps) {
@@ -107,6 +109,10 @@ class WorkflowApiTest extends IntegrationTest {
         cases.put("1:as2", List.of(step("p", "plan", Map.of()), step("as2", "assign", Map.of("deadlineHours", 2.5))));
         cases.put("0:c", List.of(step("c", "clarify", Map.of("roles", List.of("QA")))));
         cases.put("1:p", List.of(step("p", "plan", Map.of()), step("p", "report", Map.of())));
+        cases.put("0:n", List.of(step("n", null, Map.of())));
+        var nullOption = new HashMap<String, Object>();
+        nullOption.put("template", null);
+        cases.put("0:t", List.of(step("t", "plan", nullOption)));
         cases.forEach((expect, steps) -> {
             String[] e = expect.split(":");
             var res = call(HttpMethod.PUT, "/api/workflows/" + id, wf("Bad", steps), owner);
