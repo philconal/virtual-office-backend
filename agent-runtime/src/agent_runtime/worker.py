@@ -4,13 +4,14 @@ import os
 import secrets
 import signal
 import socket
-
-import httpx
 from pathlib import Path
 
+import httpx
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
-from agent_runtime.agent import ConfigError, Ctx, build_agent
+from agent_runtime.agent import Ctx, build_agent
 from agent_runtime.backend import BackendClient, BackendUnavailable
 from agent_runtime.execute import run_execution
 
@@ -106,6 +107,7 @@ class Worker:
             _, pending = await asyncio.wait(running, timeout=self.drain_s)
             for p in pending:
                 p.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def main():
@@ -116,14 +118,20 @@ async def main():
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    async with AsyncPostgresSaver.from_conn_string(os.environ["DATABASE_URL"]) as saver:
+    pool = AsyncConnectionPool(
+        os.environ["DATABASE_URL"],
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        open=False,
+    )
+    async with client.http, pool:
+        saver = AsyncPostgresSaver(pool)
         await saver.setup()
 
         async def run(claimed, lease):
             try:
-                graph = build_agent(claimed.config, Ctx(root, client, claimed.execution_id, 0), saver)
-            except ConfigError as e:
-                await lease.event("TASK_FAILED", {"error": str(e)})
+                graph = build_agent(claimed.config, Ctx(root, client, claimed.execution_id), saver)
+            except Exception as e:
+                await lease.event("TASK_FAILED", {"error": str(e) or type(e).__name__})
                 return
             await run_execution(claimed, lease, graph)
 

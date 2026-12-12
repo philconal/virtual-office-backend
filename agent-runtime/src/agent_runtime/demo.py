@@ -4,6 +4,7 @@ Each DemoGraph streams the same LangGraph "updates" chunks a real agent would; t
 README.md and the Assistant really delegates to it, so desks, events and the panel all move.
 """
 import asyncio
+from types import SimpleNamespace
 
 from langchain_core.messages import AIMessage, ToolMessage
 
@@ -14,12 +15,15 @@ NOTE = "(demo: a scripted answer. Add API credits and switch the agent model for
 
 
 class DemoGraph:
-    def __init__(self, agent_slug: str, ctx, delay: float = 2.5):
-        self.agent_slug, self.ctx, self.delay = agent_slug, ctx, delay
+    def __init__(self, kind: str, ctx, delay: float = 2.5):
+        self.kind, self.ctx, self.delay = kind, ctx, delay
+
+    async def aget_state(self, config):
+        return SimpleNamespace(next=())
 
     async def astream(self, inputs, config=None, stream_mode=None):
         task = inputs["messages"][-1][1]
-        step = getattr(self, f"_{self.agent_slug}")
+        step = getattr(self, f"_{self.kind}")
         async for chunk in step(task):
             yield chunk
             await asyncio.sleep(self.delay)  # long enough to watch the avatar walk and type

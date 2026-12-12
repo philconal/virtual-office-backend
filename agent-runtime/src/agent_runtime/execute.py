@@ -26,13 +26,12 @@ def _tool_calls(msg: AIMessage) -> list[tuple[str, dict]]:
 
 async def _stream(claimed, lease, graph) -> str:
     result = ""
-    stream = graph.astream(
-        {"messages": [("user", claimed.input)]}, {"configurable": {"thread_id": claimed.task_id}}, stream_mode="updates")
+    cfg = {"configurable": {"thread_id": claimed.task_id}}
+    state = await graph.aget_state(cfg)
+    stream = graph.astream(None if state.next else {"messages": [("user", claimed.input)]}, cfg, stream_mode="updates")
     async for update in stream:
         for node in update.values():
             for msg in (node or {}).get("messages", []):
-                if lease.lost.is_set():
-                    return result
                 if isinstance(msg, AIMessage):
                     if msg.response_metadata.get("stop_reason") == "refusal":
                         raise RuntimeError("model refused")
@@ -51,8 +50,7 @@ async def run_execution(claimed, lease, graph) -> None:
     try:
         try:
             result = await _stream(claimed, lease, graph)
-            if not lease.lost.is_set():
-                await lease.event("TASK_COMPLETED", {"result": result})
+            await lease.event("TASK_COMPLETED", {"result": result})
         except BackendUnavailable:
             raise
         except (httpx.ConnectError, ConnectionError):

@@ -27,7 +27,6 @@ class Ctx:
     workspace_root: Path
     client: BackendClient
     execution_id: str
-    depth: int
     sleep: Callable = asyncio.sleep
     clock: Callable = time.monotonic
 
@@ -64,7 +63,7 @@ def _delegate_tool(ctx: Ctx, delegates: list[str]):
 
 
 def _tool_names(config: dict) -> list[str]:
-    return [t["name"] if isinstance(t, dict) else t for t in config.get("tools") or []]
+    return [t["name"] for t in config.get("tools") or []]
 
 
 def _model(spec: str, temperature):

@@ -1,5 +1,6 @@
 import httpx
 
+from agent_runtime.backend import BackendUnavailable
 from agent_runtime.agent import Ctx, build_agent
 from agent_runtime.demo import DemoGraph
 
@@ -15,7 +16,10 @@ class Client:
         return "t2"
 
     async def get_task(self, task_id):
-        return self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        item = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 class Time:
@@ -31,8 +35,8 @@ class Time:
 def setup(tmp_path, statuses, delegates=("coding",), **kw):
     t = Time()
     client = Client(statuses, **kw)
-    ctx = Ctx(tmp_path, client, "e1", 0, sleep=t.sleep, clock=t.clock)
-    config = {"model": "ollama:qwen3", "tools": ["delegate"], "delegates": list(delegates)}
+    ctx = Ctx(tmp_path, client, "e1", sleep=t.sleep, clock=t.clock)
+    config = {"model": "ollama:qwen3", "tools": [{"name": "delegate", "approval": "auto"}], "delegates": list(delegates)}
     graph = build_agent(config, ctx, None)
     return graph.nodes["tools"].bound.tools_by_name["delegate"], client, t
 
@@ -69,6 +73,11 @@ def test_delegate_only_offers_delegates(tmp_path):
 
 async def test_demo_assistant_delegates(tmp_path):
     client = Client([{"status": "completed", "result": "readme says hi"}])
-    graph = DemoGraph("assistant", Ctx(tmp_path, client, "e1", 0), delay=0)
+    graph = DemoGraph("assistant", Ctx(tmp_path, client, "e1"), delay=0)
     chunks = [c async for c in graph.astream({"messages": [("user", "x")]})]
     assert "readme says hi" in chunks[-1]["agent"]["messages"][0].content
+
+
+async def test_delegate_keeps_polling_through_backend_outage(tmp_path):
+    tool, _, _ = setup(tmp_path, [{"status": "running"}, BackendUnavailable("down"), {"status": "completed", "result": "ok"}])
+    assert await tool.ainvoke({"agent_id": "coding", "task": "x"}) == "ok"

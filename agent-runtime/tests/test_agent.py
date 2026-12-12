@@ -1,12 +1,13 @@
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
+from agent_runtime import agent
 from agent_runtime.agent import ConfigError, Ctx, build_agent
 from agent_runtime.demo import DemoGraph
 
 
 def ctx(tmp_path):
-    return Ctx(tmp_path, None, "e1", 0)
+    return Ctx(tmp_path, None, "e1")
 
 
 def config(model="ollama:qwen3", tools=("read_file",)):
@@ -40,3 +41,14 @@ async def test_demo_coding_reads_the_real_readme(tmp_path):
     graph = DemoGraph("coding", ctx(tmp_path), delay=0)
     chunks = [c async for c in graph.astream({"messages": [("user", "x")]})]
     assert "# Virtual Office" in chunks[-1]["agent"]["messages"][0].content
+
+
+def test_temperature_prompt_and_anthropic_web_search(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(agent, "init_chat_model", lambda name, **kw: seen.update(model=(name, kw)) or "m")
+    monkeypatch.setattr(agent, "create_react_agent", lambda model, tools, **kw: seen.update(tools=tools, **kw))
+    cfg = {**config("anthropic:claude-x", ("web_search", "read_file")), "systemPrompt": "be brief"}
+    build_agent(cfg, ctx(tmp_path), "saver")
+    assert seen["model"] == ("claude-x", {"model_provider": "anthropic", "temperature": 0.2})
+    assert seen["prompt"] == "be brief" and seen["checkpointer"] == "saver"
+    assert seen["tools"][0]["name"] == "web_search"

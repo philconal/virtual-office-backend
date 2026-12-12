@@ -1,6 +1,7 @@
 import asyncio
 
 import httpx
+import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
@@ -90,3 +91,49 @@ async def test_no_events_after_lease_lost():
 
 async def test_backend_down_on_terminal_event_does_not_raise():
     await asyncio.wait_for(run_execution(claimed(), Lease(Client(fail=True), "e1"), agent(AIMessage(content="ok"))), 1)
+
+
+async def test_lease_lost_cancels_without_task_failed():
+    client = Client()
+
+    async def refuse(*a):
+        return False
+
+    client.event = refuse
+    lease = Lease(client, "e1")
+    graph = agent(AIMessage(content="hello"))
+    lease.task = asyncio.ensure_future(run_execution(claimed(), lease, graph))
+    with pytest.raises(asyncio.CancelledError):
+        await lease.task
+    assert lease.lost.is_set()
+
+
+async def test_retry_resumes_from_checkpoint():
+    gate = asyncio.Event()
+    seen = []
+
+    class Spy(FakeModel):
+        def _generate(self, messages, *a, **k):
+            seen.append([type(m).__name__ for m in messages])
+            return super()._generate(messages, *a, **k)
+
+    @tool
+    async def slow(x: str) -> str:
+        """Slow."""
+        await gate.wait()
+        return "r"
+
+    graph = create_react_agent(
+        Spy(messages=iter([AIMessage(content="", tool_calls=[{"name": "slow", "args": {"x": "a"}, "id": "1"}]),
+                           AIMessage(content="final")])),
+        [slow], checkpointer=InMemorySaver())
+    first = asyncio.create_task(run_execution(claimed(), Lease(Client(), "e1"), graph))
+    await asyncio.sleep(0.2)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    gate.set()
+    client = Client()
+    await run_execution(claimed(), Lease(client, "e1"), graph)
+    assert client.events[-1] == ("TASK_COMPLETED", {"result": "final"})
+    assert seen[-1].count("HumanMessage") == 1

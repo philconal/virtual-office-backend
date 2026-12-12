@@ -1,5 +1,7 @@
 import httpx
 
+from agent_runtime.backend import BackendUnavailable
+
 LIMIT_S = 15 * 60
 
 
@@ -10,7 +12,10 @@ async def run_delegate(ctx, agent_id: str, task: str) -> str:
         return f"Error: cannot delegate to {agent_id}: {e.response.status_code} {e.response.text}"
     deadline = ctx.clock() + LIMIT_S
     while ctx.clock() < deadline:
-        child = await ctx.client.get_task(task_id)
+        try:
+            child = await ctx.client.get_task(task_id)
+        except BackendUnavailable:
+            child = {"status": "unknown"}
         if child["status"] == "completed":
             return child["result"] or ""
         if child["status"] == "failed":
