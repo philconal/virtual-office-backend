@@ -16,7 +16,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Component
 public class EventHub extends TextWebSocketHandler {
-    private final Map<UUID, Set<ConcurrentWebSocketSessionDecorator>> sessions = new ConcurrentHashMap<>();
+    final Map<UUID, Set<ConcurrentWebSocketSessionDecorator>> sessions = new ConcurrentHashMap<>();
     private final Map<String, Long> lastStatus = new ConcurrentHashMap<>();
     private final JsonMapper json;
     private final Agents agents;
@@ -29,8 +29,9 @@ public class EventHub extends TextWebSocketHandler {
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
         UUID workspaceId = (UUID) session.getAttributes().get("workspaceId");
-        var d = register(workspaceId, session);
+        var d = new ConcurrentWebSocketSessionDecorator(session, 5000, 512 * 1024);
         synchronized (d) {
+            add(workspaceId, d);
             var snapshot = new OfficeEvent("snapshot", "SNAPSHOT", null, null, Instant.now().toString(),
                     Map.of("agents", agents.statuses(workspaceId)));
             send(workspaceId, d, new TextMessage(json.writeValueAsString(snapshot)));
@@ -44,12 +45,16 @@ public class EventHub extends TextWebSocketHandler {
 
     public ConcurrentWebSocketSessionDecorator register(UUID workspaceId, WebSocketSession s) {
         var d = new ConcurrentWebSocketSessionDecorator(s, 5000, 512 * 1024);
+        add(workspaceId, d);
+        return d;
+    }
+
+    private void add(UUID workspaceId, ConcurrentWebSocketSessionDecorator d) {
         sessions.compute(workspaceId, (k, set) -> {
             if (set == null) set = ConcurrentHashMap.newKeySet();
             set.add(d);
             return set;
         });
-        return d;
     }
 
     public void unregister(UUID workspaceId, WebSocketSession s) {
