@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -21,8 +22,10 @@ class WebSocketConfig implements WebSocketConfigurer {
     private final EventHub hub;
     private final JwtDecoder decoder;
     private final Workspaces workspaces;
+    private final JdbcClient db;
 
-    WebSocketConfig(EventHub hub, JwtDecoder decoder, Workspaces workspaces) {
+    WebSocketConfig(EventHub hub, JwtDecoder decoder, Workspaces workspaces, JdbcClient db) {
+        this.db = db;
         this.hub = hub;
         this.decoder = decoder;
         this.workspaces = workspaces;
@@ -40,6 +43,8 @@ class WebSocketConfig implements WebSocketConfigurer {
                     if (workspace.isPresent()) {
                         attrs.put("workspaceId", workspace.get().id());
                         attrs.put("userId", userId);
+                        db.sql("SELECT display_name, avatar_color FROM users WHERE id = ?").param(userId).query().singleRow()
+                                .forEach((k, v) -> attrs.put(k.equals("display_name") ? "displayName" : "avatarColor", v));
                         return true;
                     }
                     res.setStatusCode(HttpStatus.FORBIDDEN);
