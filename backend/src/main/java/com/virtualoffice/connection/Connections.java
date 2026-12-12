@@ -20,6 +20,8 @@ public class Connections {
     public record ConnectionView(UUID id, String kind, String name, Map<String, Object> meta, int toolCount,
             OffsetDateTime createdAt) { }
 
+    public record Secret(String kind, String token) { }
+
     private final JdbcClient db;
     private final Crypto crypto;
     private final GithubGateway github;
@@ -83,11 +85,12 @@ public class Connections {
         return json.readValue(raw, new TypeReference<List<ToolInfo>>() { });
     }
 
-    public Map<UUID, String> tokens(Set<UUID> ids) {
-        Map<UUID, String> out = new HashMap<>();
+    public Map<UUID, Secret> secrets(Set<UUID> ids) {
+        Map<UUID, Secret> out = new HashMap<>();
         if (ids.isEmpty()) return out;
-        db.sql("SELECT id, credentials FROM connections WHERE id IN (:ids)").param("ids", ids)
-                .query((rs, i) -> out.put(rs.getObject("id", UUID.class), crypto.decrypt(rs.getBytes("credentials")))).list();
+        db.sql("SELECT id, kind, credentials FROM connections WHERE id IN (:ids)").param("ids", ids)
+                .query((rs, i) -> out.put(rs.getObject("id", UUID.class),
+                        new Secret(rs.getString("kind"), crypto.decrypt(rs.getBytes("credentials"))))).list();
         return out;
     }
 

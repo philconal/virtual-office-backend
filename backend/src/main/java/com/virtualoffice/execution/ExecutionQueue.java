@@ -1,8 +1,11 @@
 package com.virtualoffice.execution;
 
+import com.virtualoffice.connection.Connections;
 import com.virtualoffice.event.EventHub;
 import com.virtualoffice.event.OfficeEvent;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,7 +23,10 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Service
 public class ExecutionQueue {
-    public record Claimed(UUID executionId, UUID taskId, UUID workspaceId, String agentId, String input, Map<String, Object> config) { }
+    public record Resume(UUID approvalId, String decision, String reason) { }
+
+    public record Claimed(UUID executionId, UUID taskId, UUID workspaceId, String agentId, String input, Map<String, Object> config,
+            Map<String, Connections.Secret> connections, Resume resume) { }
 
     private record Stored(UUID workspaceId, OfficeEvent event) { }
 
@@ -31,8 +37,10 @@ public class ExecutionQueue {
     private final TransactionTemplate tx;
     private final EventHub hub;
     private final JsonMapper json;
+    private final Connections connections;
 
-    ExecutionQueue(JdbcClient db, PlatformTransactionManager tm, EventHub hub, JsonMapper json) {
+    ExecutionQueue(JdbcClient db, PlatformTransactionManager tm, EventHub hub, JsonMapper json, Connections connections) {
+        this.connections = connections;
         this.db = db;
         this.tx = new TransactionTemplate(tm);
         this.hub = hub;
@@ -63,10 +71,24 @@ public class ExecutionQueue {
                 db.sql("UPDATE tasks SET status = 'running' WHERE id = ?").param(taskId).update();
                 var t = db.sql("SELECT t.workspace_id, t.input, a.slug FROM tasks t JOIN agents a ON a.id = t.agent_id WHERE t.id = ?")
                         .param(taskId).query().singleRow();
+                Map<String, Object> config = json.readValue((String) row.get("config"), Map.class);
+                Map<String, Connections.Secret> secrets = new HashMap<>();
+                try {
+                    var ids = new HashSet<UUID>();
+                    for (var tool : (List<Map<String, Object>>) config.get("tools"))
+                        if (tool.get("connection") != null) ids.add(UUID.fromString((String) tool.get("connection")));
+                    connections.secrets(ids).forEach((k, v) -> secrets.put(k.toString(), v));
+                } catch (IllegalStateException e) {
+                    String error = "cannot decrypt connection";
+                    finish(id, "failed", "error", error);
+                    emit(events, id, "TASK_FAILED", Map.of("error", error));
+                    emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
+                    return null;
+                }
                 emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "working"));
                 emit(events, id, "TASK_STARTED", Map.of("input", t.get("input")));
                 return new Claimed(id, taskId, (UUID) t.get("workspace_id"), (String) t.get("slug"), (String) t.get("input"),
-                        json.readValue((String) row.get("config"), Map.class));
+                        config, secrets, null);
             });
         } catch (DuplicateKeyException e) {
             return Optional.empty();
