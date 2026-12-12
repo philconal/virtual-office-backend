@@ -1,0 +1,20 @@
+# Edge của host API: TLS cho API_DOMAIN, chỉ mở đúng các đường dẫn web cần; còn lại (gồm /internal/* của worker và
+# /actuator/metrics) trả 404
+{$API_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	@backend path /actuator/health /api/* /ws /kit/*
+	handle @backend {
+		reverse_proxy backend:8080
+	}
+
+	handle {
+		respond 404
+	}
+}

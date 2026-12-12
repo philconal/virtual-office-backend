@@ -5,6 +5,8 @@ on:
     paths: [backend/**, .github/workflows/backend.yml]
   pull_request:
     paths: [backend/**, .github/workflows/backend.yml]
+  # chạy tay trên main để build lại image với kit mới nhất (ghcr.io/philconal/vo-kit:latest) rồi deploy
+  workflow_dispatch:
 
 jobs:
   test:
@@ -40,16 +42,30 @@ jobs:
           context: backend
           push: true
           tags: |
-            ghcr.io/philconal/virtual-office-backend:${{ github.sha }}
-            ghcr.io/philconal/virtual-office-backend:latest
+            ghcr.io/philconal/vo-backend:${{ github.sha }}
+            ghcr.io/philconal/vo-backend:latest
+
 
   deploy:
     needs: image
     if: github.ref == 'refs/heads/main' && vars.DEPLOY_HOST != ''
-    # deploy.yml của repo hạ tầng SSH vào VPS chạy deploy.sh; secrets deploy là repository secrets của repo này, truyền theo tên (environment secrets cũng dùng được)
-    uses: philconal/virtual-office/.github/workflows/deploy.yml@main
-    with:
-      service: backend
-    secrets:
-      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+    runs-on: ubuntu-latest
+    environment: production
+    # GitHub chỉ giữ một run chờ mỗi nhóm (huỷ run chờ cũ hơn), nên nhóm theo service; các service xếp hàng bằng flock
+    # trên máy chủ, run cũ lỡ chạy sau run mới thì deploy.sh bỏ qua sha cũ hơn
+    concurrency: production-backend
+    steps:
+      - name: Deploy qua SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+          DIR: ${{ vars.DEPLOY_PATH }}/${{ github.event.repository.name }}
+          SHA: ${{ github.sha }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts # ghim host key, không dùng StrictHostKeyChecking=no
+          # shellcheck disable=SC2029 # cố ý: DIR và SHA mở rộng ở runner rồi mới gửi sang máy chủ
+          # khoá deploy/.lock bao cả git checkout; deploy.sh thấy DEPLOY_LOCKED=1 thì không khoá lại
+          ssh "$TARGET" "cd '$DIR' && flock deploy/.lock env DEPLOY_LOCKED=1 sh -c 'git fetch -q origin main && git checkout -q --detach FETCH_HEAD && deploy/deploy.sh backend $SHA'"

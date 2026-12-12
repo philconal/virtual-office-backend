@@ -1,0 +1,45 @@
+name: edge
+
+on:
+  push:
+    paths: [deploy/**, .github/workflows/edge.yml]
+  pull_request:
+    paths: [deploy/**, .github/workflows/edge.yml]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck ./*.sh
+      - name: compose prod hợp lệ
+        run: |
+          printf 'API_DOMAIN=localhost\nAPP_CORS_ORIGINS=https://x\nPOSTGRES_PASSWORD=x\nJWT_SECRET=x\nINTERNAL_TOKEN=x\nMASTER_KEY=x\n' > .env
+          printf 'BACKEND_TAG=x\nWORKER_TAG=x\n' > tags.env
+          docker compose -f docker-compose.prod.yml --env-file .env --env-file tags.env config -q
+      - run: docker run --rm -e API_DOMAIN=localhost -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: production-edge
+    steps:
+      - name: Deploy qua SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+          DIR: ${{ vars.DEPLOY_PATH }}/${{ github.event.repository.name }}
+          SHA: ${{ github.sha }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts # ghim host key, không dùng StrictHostKeyChecking=no
+          # shellcheck disable=SC2029 # cố ý: DIR và SHA mở rộng ở runner rồi mới gửi sang máy chủ
+          # edge chỉ tạo lại khi Caddyfile đổi; postgres, backup không có workflow riêng (xem docs/runbook.md)
+          ssh "$TARGET" "cd '$DIR' && flock deploy/.lock env DEPLOY_LOCKED=1 sh -c 'git fetch -q origin main && git checkout -q --detach FETCH_HEAD && deploy/deploy.sh edge $SHA'"

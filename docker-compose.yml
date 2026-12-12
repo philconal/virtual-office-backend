@@ -1,0 +1,69 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: virtual_office
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d virtual_office"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: backend
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/virtual_office
+      DB_USER: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      MASTER_KEY: ${MASTER_KEY}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    ports:
+      - "127.0.0.1:8080-8089:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs localhost:8080/actuator/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["scale"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:8090:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  worker:
+    build: agent-runtime
+    environment:
+      BACKEND_URL: http://backend:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/virtual_office?options=-csearch_path%3Dlanggraph
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      GITHUB_MCP_URL: ${GITHUB_MCP_URL:-https://api.githubcopilot.com/mcp/}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ALLOW_ENV_ANTHROPIC_KEY: ${ALLOW_ENV_ANTHROPIC_KEY:-false}
+      WORKSPACE_ROOT: /workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # repo the Coding Agent reads (read-only); the worker refuses .env files inside it
+      - ${WORKSPACE_DIR:-.}:/workspace:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pgdata:
