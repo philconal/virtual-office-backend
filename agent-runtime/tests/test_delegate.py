@@ -66,6 +66,13 @@ async def test_delegate_returns_error_on_rejected_child(tmp_path):
     assert (await tool.ainvoke({"agent_id": "coding", "task": "x"})).startswith("Error: cannot delegate to coding: 400")
 
 
+async def test_delegate_to_archived_agent(tmp_path):
+    response = httpx.Response(404, text="gone", request=httpx.Request("POST", "http://x"))
+    err = httpx.HTTPStatusError("missing", request=response.request, response=response)
+    tool, _, _ = await setup(tmp_path, [{"status": "running"}], create_error=err)
+    assert await tool.ainvoke({"agent_id": "coding", "task": "x"}) == "Error: agent coding không còn tồn tại"
+
+
 async def test_delegate_only_offers_delegates(tmp_path):
     tool, _, _ = await setup(tmp_path, [{"status": "running"}], delegates=("coding", "research"))
     assert tool.tool_call_schema.model_json_schema()["properties"]["agent_id"]["enum"] == ["coding", "research"]

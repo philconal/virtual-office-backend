@@ -1,4 +1,5 @@
 import asyncio
+from itertools import count
 
 import httpx
 import pytest
@@ -137,6 +138,15 @@ async def test_retry_resumes_from_checkpoint():
     await run_execution(claimed(), Lease(client, "e1"), graph)
     assert client.events[-1] == ("TASK_COMPLETED", {"result": "final"})
     assert seen[-1].count("HumanMessage") == 1
+
+
+async def test_recursion_limit_from_max_steps():
+    client = Client()
+    forever = (AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": "a"}, "id": str(i)}]) for i in count())
+    graph = agent(model=lambda messages: FakeModel(messages=forever))
+    await run_execution(Claimed("e1", "t1", "w", "coding", "list files", {"maxSteps": 3}), Lease(client, "e1"), graph)
+    assert client.events[-1][0] == "TASK_FAILED" and "maxSteps (3)" in client.events[-1][1]["error"]
+    assert [t for t, _ in client.events].count("AGENT_TOOL_STARTED") == 3
 
 
 def test_describe_unwraps_single_member_groups():

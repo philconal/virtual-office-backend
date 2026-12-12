@@ -3,6 +3,7 @@ import os
 
 import httpx
 from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from agent_runtime.backend import BackendUnavailable
@@ -40,9 +41,13 @@ def _tool_calls(msg: AIMessage) -> list[tuple[str, dict]]:
     return calls
 
 
+def _max_steps(claimed) -> int:
+    return claimed.config.get("maxSteps", 12)
+
+
 async def _stream(claimed, lease, graph):
     result = ""
-    cfg = {"configurable": {"thread_id": claimed.task_id}}
+    cfg = {"configurable": {"thread_id": claimed.task_id}, "recursion_limit": 2 * _max_steps(claimed) + 1}
     state = await graph.aget_state(cfg)
     if claimed.resume and state.interrupts:
         answer = {"approved": claimed.resume["decision"] == "approve", "reason": claimed.resume.get("reason")}
@@ -81,6 +86,8 @@ async def run_execution(claimed, lease, graph) -> None:
             await lease.event("TASK_COMPLETED", {"result": result})
         except BackendUnavailable:
             raise
+        except GraphRecursionError:
+            await lease.event("TASK_FAILED", {"error": f"Vượt giới hạn maxSteps ({_max_steps(claimed)})"})
         except (httpx.ConnectError, ConnectionError):
             await lease.event("TASK_FAILED", {"error": f"cannot reach the model server; check OLLAMA_BASE_URL ({os.environ.get('OLLAMA_BASE_URL')})"})
         except Exception as e:
