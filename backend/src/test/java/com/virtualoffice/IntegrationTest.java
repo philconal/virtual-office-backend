@@ -25,6 +25,11 @@ abstract class IntegrationTest {
 
     @LocalServerPort int port;
     @Autowired protected JdbcClient db;
+    @Autowired com.virtualoffice.auth.LoginRateLimiter limiter;
+
+    @org.junit.jupiter.api.BeforeEach void resetLoginLimiter() {
+        limiter.reset();
+    }
 
     protected RestClient http() {
         return RestClient.builder().baseUrl("http://localhost:" + port)
