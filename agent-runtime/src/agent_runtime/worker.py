@@ -13,7 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from agent_runtime.agent import Ctx, build_agent
 from agent_runtime.backend import BackendClient, BackendUnavailable
-from agent_runtime.execute import run_execution
+from agent_runtime.execute import describe, run_execution
 
 log = logging.getLogger("worker")
 
@@ -129,9 +129,9 @@ async def main():
 
         async def run(claimed, lease):
             try:
-                graph = build_agent(claimed.config, Ctx(root, client, claimed.execution_id), saver)
+                graph = await build_agent(claimed.config, Ctx(root, client, claimed.execution_id, connections=claimed.connections), saver)
             except Exception as e:
-                await lease.event("TASK_FAILED", {"error": str(e) or type(e).__name__})
+                await lease.event("TASK_FAILED", {"error": describe(e)})
                 return
             await run_execution(claimed, lease, graph)
 

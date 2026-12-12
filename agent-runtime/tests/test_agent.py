@@ -15,25 +15,25 @@ def config(model="ollama:qwen3", tools=("read_file",)):
             "tools": [{"name": t, "approval": "auto"} for t in tools]}
 
 
-def test_builds_ollama_agent_with_listed_tools(tmp_path):
-    graph = build_agent(config(), ctx(tmp_path), InMemorySaver())
+async def test_builds_ollama_agent_with_listed_tools(tmp_path):
+    graph = await build_agent(config(), ctx(tmp_path), InMemorySaver())
     assert list(graph.nodes["tools"].bound.tools_by_name) == ["read_file"]
 
 
-def test_rejects_unknown_model_and_tool(tmp_path):
+async def test_rejects_unknown_model_and_tool(tmp_path):
     with pytest.raises(ConfigError, match="unsupported model gpt:x"):
-        build_agent(config(model="gpt:x"), ctx(tmp_path), None)
+        await build_agent(config(model="gpt:x"), ctx(tmp_path), None)
     with pytest.raises(ConfigError, match="unknown tool rm"):
-        build_agent(config(tools=("rm",)), ctx(tmp_path), None)
+        await build_agent(config(tools=("rm",)), ctx(tmp_path), None)
 
 
-def test_web_search_needs_anthropic(tmp_path):
+async def test_web_search_needs_anthropic(tmp_path):
     with pytest.raises(ConfigError, match="requires an anthropic model"):
-        build_agent(config(tools=("web_search",)), ctx(tmp_path), None)
+        await build_agent(config(tools=("web_search",)), ctx(tmp_path), None)
 
 
-def test_demo_model_uses_demo_graph(tmp_path):
-    assert isinstance(build_agent(config("demo"), ctx(tmp_path), None), DemoGraph)
+async def test_demo_model_uses_demo_graph(tmp_path):
+    assert isinstance(await build_agent(config("demo"), ctx(tmp_path), None), DemoGraph)
 
 
 async def test_demo_coding_reads_the_real_readme(tmp_path):
@@ -43,12 +43,12 @@ async def test_demo_coding_reads_the_real_readme(tmp_path):
     assert "# Virtual Office" in chunks[-1]["agent"]["messages"][0].content
 
 
-def test_temperature_prompt_and_anthropic_web_search(tmp_path, monkeypatch):
+async def test_temperature_prompt_and_anthropic_web_search(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(agent, "init_chat_model", lambda name, **kw: seen.update(model=(name, kw)) or "m")
     monkeypatch.setattr(agent, "create_react_agent", lambda model, tools, **kw: seen.update(tools=tools, **kw))
     cfg = {**config("anthropic:claude-x", ("web_search", "read_file")), "systemPrompt": "be brief"}
-    build_agent(cfg, ctx(tmp_path), "saver")
+    await build_agent(cfg, ctx(tmp_path), "saver")
     assert seen["model"] == ("claude-x", {"model_provider": "anthropic", "temperature": 0.2})
     assert seen["prompt"] == "be brief" and seen["checkpointer"] == "saver"
     assert seen["tools"][0]["name"] == "web_search"
