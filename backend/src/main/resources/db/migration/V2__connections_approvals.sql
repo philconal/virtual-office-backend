@@ -28,3 +28,5 @@ ALTER TABLE agent_executions ADD CONSTRAINT agent_executions_status_check
 
 DROP INDEX one_running_per_agent;
 CREATE UNIQUE INDEX one_running_per_agent ON agent_executions (agent_id) WHERE status IN ('running', 'waiting_approval');
+
+ALTER TABLE agent_approvals ADD COLUMN resumed_at timestamptz;
