@@ -1,0 +1,159 @@
+package com.virtualoffice.execution;
+
+import com.virtualoffice.event.EventHub;
+import com.virtualoffice.event.OfficeEvent;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.json.JsonMapper;
+
+@Service
+public class ExecutionQueue {
+    public record Claimed(UUID executionId, UUID taskId, UUID workspaceId, String agentId, String input, Map<String, Object> config) { }
+
+    private record Stored(UUID workspaceId, OfficeEvent event) { }
+
+    private static final Set<String> WORKER_TYPES = Set.of(
+            "AGENT_MESSAGE", "AGENT_TOOL_STARTED", "AGENT_TOOL_COMPLETED", "TASK_COMPLETED", "TASK_FAILED");
+
+    private final JdbcClient db;
+    private final TransactionTemplate tx;
+    private final EventHub hub;
+    private final JsonMapper json;
+
+    ExecutionQueue(JdbcClient db, PlatformTransactionManager tm, EventHub hub, JsonMapper json) {
+        this.db = db;
+        this.tx = new TransactionTemplate(tm);
+        this.hub = hub;
+        this.json = json;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Optional<Claimed> claim(String workerId) {
+        var events = new ArrayList<Stored>();
+        Claimed claimed;
+        try {
+            claimed = tx.execute(s -> {
+                var rows = db.sql("""
+                        UPDATE agent_executions e SET status = 'running', attempts = attempts + 1, worker_id = :worker, claimed_at = now()
+                        WHERE e.id = (
+                          SELECT q.id FROM agent_executions q
+                          WHERE q.status = 'queued'
+                            AND NOT EXISTS (SELECT 1 FROM agent_executions r WHERE r.agent_id = q.agent_id AND r.status = 'running')
+                          ORDER BY q.created_at
+                          FOR UPDATE SKIP LOCKED
+                          LIMIT 1)
+                        RETURNING e.id, e.task_id, e.config_snapshot::text AS config""")
+                        .param("worker", workerId).query().listOfRows();
+                if (rows.isEmpty()) return null;
+                var row = rows.get(0);
+                UUID id = (UUID) row.get("id");
+                UUID taskId = (UUID) row.get("task_id");
+                db.sql("UPDATE tasks SET status = 'running' WHERE id = ?").param(taskId).update();
+                var t = db.sql("SELECT t.workspace_id, t.input, a.slug FROM tasks t JOIN agents a ON a.id = t.agent_id WHERE t.id = ?")
+                        .param(taskId).query().singleRow();
+                emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "working"));
+                emit(events, id, "TASK_STARTED", Map.of("input", t.get("input")));
+                return new Claimed(id, taskId, (UUID) t.get("workspace_id"), (String) t.get("slug"), (String) t.get("input"),
+                        json.readValue((String) row.get("config"), Map.class));
+            });
+        } catch (DuplicateKeyException e) {
+            return Optional.empty();
+        }
+        publish(events);
+        return Optional.ofNullable(claimed);
+    }
+
+    public void heartbeat(UUID executionId, String workerId) {
+        touch(executionId, workerId);
+    }
+
+    public String record(UUID executionId, String workerId, String type, Map<String, Object> payload) {
+        if (!WORKER_TYPES.contains(type)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "type not allowed: " + type);
+        var events = new ArrayList<Stored>();
+        String eventId = tx.execute(s -> {
+            touch(executionId, workerId);
+            String id = emit(events, executionId, type, payload);
+            boolean completed = type.equals("TASK_COMPLETED");
+            if (completed || type.equals("TASK_FAILED")) {
+                finish(executionId, completed ? "completed" : "failed", completed ? "result" : "error",
+                        payload.get(completed ? "result" : "error"));
+                emit(events, executionId, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
+            }
+            return id;
+        });
+        publish(events);
+        return eventId;
+    }
+
+    @Scheduled(fixedDelay = 30_000)
+    public void sweepExpiredLeases() {
+        var events = new ArrayList<Stored>();
+        tx.executeWithoutResult(s -> {
+            for (var r : db.sql("""
+                    UPDATE agent_executions SET status = 'queued', worker_id = NULL, claimed_at = NULL
+                    WHERE status = 'running' AND attempts < 3 AND claimed_at < now() - interval '120 seconds'
+                    RETURNING id, task_id""").query().listOfRows()) {
+                db.sql("UPDATE tasks SET status = 'queued' WHERE id = ?").param(r.get("task_id")).update();
+                emit(events, (UUID) r.get("id"), "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
+            }
+            for (var r : db.sql("""
+                    SELECT id FROM agent_executions
+                    WHERE status = 'running' AND attempts >= 3 AND claimed_at < now() - interval '120 seconds'
+                    FOR UPDATE""").query().listOfRows()) {
+                UUID id = (UUID) r.get("id");
+                String error = "worker lease expired";
+                finish(id, "failed", "error", error);
+                emit(events, id, "TASK_FAILED", Map.of("error", error));
+                emit(events, id, "AGENT_STATUS_CHANGED", Map.of("status", "idle"));
+            }
+        });
+        publish(events);
+    }
+
+    private void touch(UUID executionId, String workerId) {
+        int n = db.sql("UPDATE agent_executions SET claimed_at = now() WHERE id = ? AND status = 'running' AND worker_id = ?")
+                .params(executionId, workerId).update();
+        if (n == 0) {
+            boolean exists = db.sql("SELECT EXISTS (SELECT 1 FROM agent_executions WHERE id = ?)")
+                    .param(executionId).query(Boolean.class).single();
+            throw new ResponseStatusException(exists ? HttpStatus.CONFLICT : HttpStatus.NOT_FOUND,
+                    exists ? "execution is not running for this worker" : "no execution " + executionId);
+        }
+    }
+
+    private void finish(UUID executionId, String status, String column, Object value) {
+        UUID taskId = db.sql("UPDATE agent_executions SET status = ?, finished_at = now() WHERE id = ? RETURNING task_id")
+                .params(status, executionId).query(UUID.class).single();
+        db.sql("UPDATE tasks SET status = ?, " + column + " = ?, finished_at = now() WHERE id = ?")
+                .params(status, value == null ? null : value.toString(), taskId).update();
+    }
+
+    private String emit(List<Stored> out, UUID executionId, String type, Map<String, Object> payload) {
+        var row = db.sql("""
+                WITH ins AS (INSERT INTO execution_events (execution_id, type, payload) VALUES (:e, :t, CAST(:p AS jsonb))
+                             RETURNING id, created_at)
+                SELECT ins.id, ins.created_at, a.slug, e.task_id, a.workspace_id
+                FROM ins, agent_executions e JOIN agents a ON a.id = e.agent_id WHERE e.id = :e""")
+                .param("e", executionId).param("t", type).param("p", json.writeValueAsString(payload)).query().singleRow();
+        String eventId = row.get("id").toString();
+        out.add(new Stored((UUID) row.get("workspace_id"), new OfficeEvent(eventId, type, (String) row.get("slug"),
+                row.get("task_id").toString(), ((java.sql.Timestamp) row.get("created_at")).toInstant().toString(), payload)));
+        return eventId;
+    }
+
+    private void publish(List<Stored> events) {
+        events.forEach(s -> hub.publish(s.workspaceId(), s.event()));
+    }
+}
