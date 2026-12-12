@@ -5,6 +5,7 @@ import com.virtualoffice.workspace.Workspaces;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,7 +45,8 @@ class TaskController {
 
     @GetMapping("/api/tasks")
     List<Tasks.TaskView> list(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String agent,
-            @RequestParam(defaultValue = "50") int limit) {
-        return tasks.list(CurrentUser.from(jwt, workspaces).workspaceId(), agent, Math.max(1, Math.min(limit, 200)));
+            @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(required = false) Instant before) {
+        return tasks.list(CurrentUser.from(jwt, workspaces).workspaceId(), agent, Math.max(1, Math.min(limit, 200)), before);
     }
 }
