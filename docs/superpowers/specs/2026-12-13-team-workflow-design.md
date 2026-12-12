@@ -114,15 +114,16 @@ Kiểm tra khi lưu: loại bước nằm trong menu, `meeting`/`assign` có nh�
 
 ## 8. Người thật (Microsoft 365)
 
-- Công ty tạo app registration, IT duyệt một lần quyền ứng dụng đọc presence và lịch rảnh/bận (spike bước 6 xác nhận
-  đúng tên quyền: dự kiến `Presence.Read.All`, `Calendars.ReadBasic.All`) cùng quyền đăng nhập `openid` cho trang đồng ý.
+- Công ty tạo app registration, IT duyệt một lần quyền ứng dụng `Presence.Read.All`, `Calendars.ReadBasic` (không có `.All`)
+  và `User.Read.All` (tìm người theo email), cùng `openid` + `profile` (delegated) cho trang đồng ý. Chi tiết: `docs/microsoft-365-spike.md`.
 - Owner chọn người trong danh bạ cho agent (tìm theo email) → `person_links` `pending` + link đồng ý một lần (7 ngày).
 - Trang đồng ý (công khai, dưới `/api/people/consent/...` và web `#/consent/<token>`): liệt kê đúng những gì được đọc,
-  nút "Đăng nhập Microsoft để đồng ý"; object id đăng nhập phải khớp `aad_object_id`. Người đó tạm dừng/rút lại bất cứ lúc nào
+  nút "Đăng nhập Microsoft để đồng ý"; `oid` đăng nhập phải khớp `aad_object_id` và `tid` khớp tenant của kết nối (không so email). Người đó tạm dừng/rút lại bất cứ lúc nào
   từ cùng trang; owner không ghi đè được.
-- Poller (advisory lock): mỗi 60 s gọi presence theo lô cho các liên kết `accepted`; mỗi 5 phút lấy rảnh/bận 8 giờ tới.
+- Poller (advisory lock): mỗi 60 s gọi presence theo lô cho các liên kết `accepted`; mỗi 5 phút lấy rảnh/bận 8 giờ tới bằng getSchedule lô 20 người, gọi tuần tự
+  (Graph cho tối đa 4 request song song mỗi mailbox).
   Chuẩn hoá về `available | busy | in_meeting | dnd | away | offline | out_of_office | unknown` + `busy_until`.
-  Chỉ lưu `person_status` hiện tại; không lưu tiêu đề, người dự, nội dung.
+  Chỉ lưu `person_status` hiện tại; bỏ `subject`/`location` ngay khi đọc, không lưu người dự, nội dung.
 - Sự kiện `PERSON_STATUS_CHANGED {agentId, status, until}` khi trạng thái đổi. Web: huy hiệu màu + nhãn + giờ trên agent và
   danh sách; avatar mờ khi `offline`/`out_of_office`; không đổi vị trí avatar.
 - Luật trong quy trình (bước `needsPerson`): `busy/in_meeting/dnd` → chờ tới `busy_until` (không nhắn người đó), hoặc chạy
