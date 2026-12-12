@@ -1,6 +1,8 @@
 package com.virtualoffice.workspace;
 
 import com.virtualoffice.auth.CurrentUser;
+import com.virtualoffice.auth.LoginRateLimiter;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -23,11 +25,13 @@ class InviteController {
     private final Invites invites;
     private final Workspaces workspaces;
     private final Permissions permissions;
+    private final LoginRateLimiter limiter;
 
-    InviteController(Invites invites, Workspaces workspaces, Permissions permissions) {
+    InviteController(Invites invites, Workspaces workspaces, Permissions permissions, LoginRateLimiter limiter) {
         this.invites = invites;
         this.workspaces = workspaces;
         this.permissions = permissions;
+        this.limiter = limiter;
     }
 
     @PostMapping("/api/members/invites")
@@ -44,7 +48,8 @@ class InviteController {
     }
 
     @PostMapping("/api/invites/{token}/accept")
-    Invites.Accepted accept(@PathVariable String token, @RequestBody Invites.AcceptInput in) {
+    Invites.Accepted accept(@PathVariable String token, @RequestBody Invites.AcceptInput in, HttpServletRequest http) {
+        limiter.check(limiter.clientIp(http), "invite:" + token);
         return invites.accept(token, in);
     }
 }

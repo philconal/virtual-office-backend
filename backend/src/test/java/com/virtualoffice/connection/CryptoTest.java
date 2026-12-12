@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 class CryptoTest {
     private static Crypto crypto(int keyBytes) {
         String key = Base64.getEncoder().encodeToString(new byte[keyBytes]);
-        return new Crypto(new AppProperties("x".repeat(32), "x".repeat(32), null, null, key, null, null));
+        return new Crypto(new AppProperties("x".repeat(32), "x".repeat(32), null, null, key, null, null, null));
     }
 
     @Test void roundTrip() {
