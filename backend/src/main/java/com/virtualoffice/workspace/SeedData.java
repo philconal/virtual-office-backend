@@ -1,0 +1,77 @@
+package com.virtualoffice.workspace;
+
+import com.virtualoffice.AppProperties;
+import java.util.List;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+@Component
+public class SeedData implements ApplicationRunner {
+    private static final Logger log = LoggerFactory.getLogger(SeedData.class);
+
+    private record Agent(String slug, String name, String role, String avatar, String prompt, List<String> tools) { }
+
+    private static final List<Agent> AGENTS = List.of(
+            new Agent("assistant", "Conal Assistant", "Plans work and coordinates the team", "robot",
+                    "You are Conal Assistant, the coordinator of a small AI team in a virtual office. Answer simple "
+                            + "questions yourself. For work that needs reading code, use delegate with the coding agent; for "
+                            + "work that needs facts from the web, delegate to the research agent. Delegate independent pieces "
+                            + "in parallel, then combine the results into one answer.",
+                    List.of("delegate")),
+            new Agent("coding", "Coding Agent", "Code analysis, debugging and review", "human",
+                    "You are the Coding Agent. You can read files in one workspace folder (read-only): list_dir, "
+                            + "grep and read_file. Look at the actual code before answering; cite file paths.",
+                    List.of("list_dir", "grep", "read_file")),
+            new Agent("research", "Research Agent", "Research and documentation", "human",
+                    "You are the Research Agent. Use web search for anything current or factual, and name your "
+                            + "sources.",
+                    List.of("web_search")));
+
+    private final JdbcClient db;
+    private final PasswordEncoder encoder;
+    private final AppProperties props;
+
+    SeedData(JdbcClient db, PasswordEncoder encoder, AppProperties props) {
+        this.db = db;
+        this.encoder = encoder;
+        this.props = props;
+    }
+
+    @Override
+    @Transactional
+    public void run(ApplicationArguments args) {
+        if (db.sql("SELECT count(*) FROM users").query(Long.class).single() > 0) return;
+        String email = props.adminEmail(), password = props.adminPassword();
+        if (email == null || email.isBlank() || password == null || password.isBlank()) {
+            log.warn("ADMIN_EMAIL/ADMIN_PASSWORD not set: skipping seed, no user can log in");
+            return;
+        }
+        if (password.length() < 8) throw new IllegalStateException("ADMIN_PASSWORD must be at least 8 characters");
+
+        email = email.strip().toLowerCase();
+        UUID user = insert("INSERT INTO users (email, password_hash, display_name) VALUES (?, ?, ?) RETURNING id",
+                email, encoder.encode(password), email.split("@")[0]);
+        UUID ws = insert("INSERT INTO workspaces (name) VALUES (?) RETURNING id", "Văn phòng của tôi");
+        db.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')").params(ws, user).update();
+        for (Agent a : AGENTS) {
+            String tools = "[" + String.join(",", a.tools().stream()
+                    .map(t -> "{\"name\":\"" + t + "\",\"approval\":\"auto\"}").toList()) + "]";
+            db.sql("""
+                    INSERT INTO agents (workspace_id, slug, name, role, avatar, system_prompt, model, temperature, tools)
+                    VALUES (?, ?, ?, ?, ?, ?, 'ollama:qwen3', 0.2, ?::jsonb)""")
+                    .params(ws, a.slug(), a.name(), a.role(), a.avatar(), a.prompt(), tools).update();
+        }
+        log.info("Seeded admin {} with workspace and {} agents", email, AGENTS.size());
+    }
+
+    private UUID insert(String sql, Object... params) {
+        return db.sql(sql).params(params).query(UUID.class).single();
+    }
+}
