@@ -144,7 +144,9 @@ class MultiInstanceFanoutTest extends IntegrationTest {
         long deadline = System.currentTimeMillis() + 5000;
         while (received == null && System.currentTimeMillis() < deadline) {
             queue.publishWorkspace(workspace(), "PING", null, Map.of());
-            received = fresh.messages().poll(250, MILLISECONDS);
+            // MISSED có thể tới muộn: NOTIFY của nó tới B sau khi fresh đã kết nối. Chỉ cần sự kiện chảy lại, nên chờ PING.
+            String m = fresh.messages().poll(250, MILLISECONDS);
+            if (m != null && "PING".equals(JsonPath.read(m, "$.type"))) received = m;
         }
         assertThat(received).isNotNull();
         assertThat(JsonPath.<String>read(received, "$.type")).isEqualTo("PING");
