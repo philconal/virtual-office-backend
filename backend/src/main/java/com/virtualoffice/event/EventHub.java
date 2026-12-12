@@ -16,7 +16,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Component
 public class EventHub extends TextWebSocketHandler {
-    final Map<UUID, Set<ConcurrentWebSocketSessionDecorator>> sessions = new ConcurrentHashMap<>();
+    Map<UUID, Set<ConcurrentWebSocketSessionDecorator>> sessions = new ConcurrentHashMap<>();
     private final Map<String, Long> lastStatus = new ConcurrentHashMap<>();
     private final JsonMapper json;
     private final Agents agents;
@@ -43,7 +43,7 @@ public class EventHub extends TextWebSocketHandler {
         unregister((UUID) session.getAttributes().get("workspaceId"), session);
     }
 
-    public ConcurrentWebSocketSessionDecorator register(UUID workspaceId, WebSocketSession s) {
+    ConcurrentWebSocketSessionDecorator register(UUID workspaceId, WebSocketSession s) {
         var d = new ConcurrentWebSocketSessionDecorator(s, 5000, 512 * 1024);
         add(workspaceId, d);
         return d;

@@ -11,8 +11,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -95,29 +97,29 @@ class EventHubTest {
         assertThat(hub.sessions).doesNotContainKey(w);
     }
 
-    @Test void snapshotIsFirstEvenWhenEventPublishedDuringSnapshot() throws Exception {
+    @Test void snapshotIsFirstEvenWhenEventPublishedRightAfterSessionInserted() {
         UUID w = UUID.randomUUID();
-        var entered = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
         var agents = mock(Agents.class);
-        when(agents.statuses(w)).thenAnswer(i -> {
-            entered.countDown();
-            release.await(5, TimeUnit.SECONDS);
-            return Map.of("coding", "idle");
-        });
+        when(agents.statuses(w)).thenReturn(Map.of("coding", "idle"));
         var hub = new EventHub(new JsonMapper(), agents);
+        hub.sessions = new ConcurrentHashMap<>() {
+            @Override public Set<ConcurrentWebSocketSessionDecorator> compute(UUID key,
+                    BiFunction<? super UUID, ? super Set<ConcurrentWebSocketSessionDecorator>, ? extends Set<ConcurrentWebSocketSessionDecorator>> f) {
+                var result = super.compute(key, f);
+                var publisher = new Thread(() -> hub.publish(w, status("5", "working")));
+                publisher.start();
+                try {
+                    publisher.join(300);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return result;
+            }
+        };
         var sent = new ArrayList<String>();
-        var session = session(w, sent, new ArrayList<>(), false);
-        var connect = new Thread(() -> hub.afterConnectionEstablished(session));
-        connect.start();
-        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
-        var publisher = new Thread(() -> hub.publish(w, status("5", "working")));
-        publisher.start();
+        hub.afterConnectionEstablished(session(w, sent, new ArrayList<>(), false));
         long deadline = System.currentTimeMillis() + 5000;
-        while (publisher.getState() != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) Thread.sleep(5);
-        release.countDown();
-        connect.join(5000);
-        publisher.join(5000);
+        while (sent.size() < 2 && System.currentTimeMillis() < deadline) Thread.onSpinWait();
         assertThat(sent).hasSize(2);
         assertThat(sent.get(0)).contains("\"type\":\"SNAPSHOT\"");
         assertThat(sent.get(1)).contains("\"eventId\":\"5\"");
