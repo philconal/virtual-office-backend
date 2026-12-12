@@ -44,6 +44,11 @@ abstract class IntegrationTest {
                 .body(body).retrieve().toEntity(String.class);
     }
 
+    protected String login() {
+        var res = post("/api/auth/login", java.util.Map.of("email", "admin@example.com", "password", "password123"), null);
+        return com.jayway.jsonpath.JsonPath.read(res.getBody(), "$.token");
+    }
+
     private static void bearer(HttpHeaders h, String token) {
         if (token != null) h.setBearerAuth(token);
     }
