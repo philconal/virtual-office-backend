@@ -1,5 +1,6 @@
 package com.virtualoffice.workspace;
 
+import com.virtualoffice.workflow.Workflows;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
@@ -18,10 +19,12 @@ public class Workspaces {
 
     private final JdbcClient db;
     private final SeedData seed;
+    private final Workflows workflows;
 
-    Workspaces(JdbcClient db, SeedData seed) {
+    Workspaces(JdbcClient db, SeedData seed, Workflows workflows) {
         this.db = db;
         this.seed = seed;
+        this.workflows = workflows;
     }
 
     public List<Workspace> listFor(UUID userId) {
@@ -43,6 +46,7 @@ public class Workspaces {
         UUID id = db.sql("INSERT INTO workspaces (name) VALUES (?) RETURNING id").param(name).query(UUID.class).single();
         db.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')").params(id, userId).update();
         seed.seedAgents(id);
+        workflows.seedTemplates(id);
         return new Workspace(id, name, "owner");
     }
 
