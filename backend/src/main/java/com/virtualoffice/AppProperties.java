@@ -1,0 +1,14 @@
+package com.virtualoffice;
+
+import java.nio.charset.StandardCharsets;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties(prefix = "app")
+public record AppProperties(String jwtSecret, String internalToken, String adminEmail, String adminPassword) {
+    public AppProperties {
+        if (jwtSecret == null || jwtSecret.getBytes(StandardCharsets.UTF_8).length < 32)
+            throw new IllegalStateException("JWT_SECRET must be at least 32 bytes");
+        if (internalToken == null || internalToken.length() < 32)
+            throw new IllegalStateException("INTERNAL_TOKEN must be at least 32 characters");
+    }
+}
