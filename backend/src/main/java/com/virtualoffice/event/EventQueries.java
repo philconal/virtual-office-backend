@@ -29,6 +29,19 @@ public class EventQueries {
                 rs.getTimestamp("ts").toInstant().toString(), json.readValue(rs.getString("payload"), Map.class));
     }
 
+    public java.util.Optional<OfficeEvent> byId(UUID workspaceId, String eventId) {
+        boolean ws = eventId.startsWith("w");
+        long id = Long.parseLong(ws ? eventId.substring(1) : eventId);
+        return db.sql(ws ? """
+                SELECT 'w' || id AS event_id, type, agent_slug AS agent, CAST(NULL AS text) AS task, created_at AS ts, CAST(payload AS text) AS payload
+                FROM workspace_events WHERE id = :id AND workspace_id = :w""" : """
+                SELECT CAST(ev.id AS text) AS event_id, ev.type, a.slug AS agent, CAST(e.task_id AS text) AS task,
+                       ev.created_at AS ts, CAST(ev.payload AS text) AS payload
+                FROM execution_events ev JOIN agent_executions e ON e.id = ev.execution_id JOIN agents a ON a.id = e.agent_id
+                WHERE ev.id = :id AND a.workspace_id = :w""")
+                .param("id", id).param("w", workspaceId).query(mapper()).optional();
+    }
+
     public List<OfficeEvent> forTask(UUID workspaceId, UUID taskId, boolean children, long after, int limit) {
         if (!db.sql("SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ? AND workspace_id = ?)").params(taskId, workspaceId)
                 .query(Boolean.class).single())

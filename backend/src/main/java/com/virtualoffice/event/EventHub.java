@@ -19,6 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Component
 public class EventHub extends TextWebSocketHandler {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(EventHub.class);
     Map<UUID, Set<ConcurrentWebSocketSessionDecorator>> sessions = new ConcurrentHashMap<>();
     private final Map<String, Long> lastStatus = new ConcurrentHashMap<>();
     private final Map<UUID, Map<UUID, Map<String, Object>>> present = new ConcurrentHashMap<>();
@@ -27,11 +28,24 @@ public class EventHub extends TextWebSocketHandler {
     private final JsonMapper json;
     private final Agents agents;
     private final Workspaces workspaces;
+    private final EventQueries queries;
+    private final PgNotifier notifier;
 
-    EventHub(JsonMapper json, Agents agents, Workspaces workspaces) {
+    EventHub(JsonMapper json, Agents agents, Workspaces workspaces, EventQueries queries, PgNotifier notifier) {
         this.json = json;
         this.agents = agents;
         this.workspaces = workspaces;
+        this.queries = queries;
+        this.notifier = notifier;
+    }
+
+    private void notify(String channel, String payload) {
+        try {
+            if (payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length >= 8000) throw new IllegalArgumentException("payload too large");
+            notifier.notify(channel, payload);
+        } catch (RuntimeException e) {
+            log.warn("NOTIFY {} failed: {}", channel, e.toString());
+        }
     }
 
     @Override
@@ -92,11 +106,11 @@ public class EventHub extends TextWebSocketHandler {
     }
 
     private void announce(UUID workspaceId, String type, Map<String, Object> payload) {
-        deliverPresence(json.writeValueAsString(Map.of("ws", workspaceId.toString(), "type", type, "payload", payload)));
+        notify("office_presence", json.writeValueAsString(Map.of("ws", workspaceId.toString(), "type", type, "payload", payload)));
     }
 
     private void leftIfLast(UUID workspaceId, UUID userId) {
-        if (userId == null || !present.getOrDefault(workspaceId, Map.of()).containsKey(userId)) return;
+        if (userId == null) return;
         var set = sessions.get(workspaceId);
         if (set != null && set.stream().anyMatch(d -> userId.equals(d.getAttributes().get("userId")))) return;
         announce(workspaceId, "USER_LEFT", Map.of("userId", userId.toString()));
@@ -125,6 +139,11 @@ public class EventHub extends TextWebSocketHandler {
     }
 
     public void disconnect(UUID workspaceId, UUID userId) {
+        disconnectLocal(workspaceId, userId);
+        notify("office_events", json.writeValueAsString(Map.of("ws", workspaceId.toString(), "kind", "member_removed", "userId", userId.toString())));
+    }
+
+    void disconnectLocal(UUID workspaceId, UUID userId) {
         var set = sessions.get(workspaceId);
         if (set == null) return;
         for (var d : set)
@@ -170,6 +189,14 @@ public class EventHub extends TextWebSocketHandler {
     }
 
     public void publish(UUID workspaceId, OfficeEvent e) {
+        notify("office_events", json.writeValueAsString(Map.of("ws", workspaceId.toString(), "id", e.eventId())));
+    }
+
+    void deliver(UUID workspaceId, String eventId) {
+        if (sessions.containsKey(workspaceId)) queries.byId(workspaceId, eventId).ifPresent(e -> deliver(workspaceId, e));
+    }
+
+    void deliver(UUID workspaceId, OfficeEvent e) {
         if (!e.type().equals("AGENT_STATUS_CHANGED")) {
             send(workspaceId, e, null);
             return;

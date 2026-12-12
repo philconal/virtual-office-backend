@@ -61,12 +61,12 @@ class EventHubTest {
 
     @Test void dropsStaleStatusEvents() {
         var sent = new ArrayList<String>();
-        var hub = new EventHub(new JsonMapper(), null, null);
+        var hub = new EventHub(new JsonMapper(), null, null, null, null);
         UUID w = UUID.randomUUID();
         hub.register(w, session(w, sent, new ArrayList<>(), false));
-        hub.publish(w, status("11", "working"));
-        hub.publish(w, status("10", "idle"));
-        hub.publish(w, status("12", "idle"));
+        hub.deliver(w, status("11", "working"));
+        hub.deliver(w, status("10", "idle"));
+        hub.deliver(w, status("12", "idle"));
         assertThat(sent).hasSize(2);
         assertThat(sent.get(0)).contains("\"eventId\":\"11\"");
         assertThat(sent.get(1)).contains("\"eventId\":\"12\"");
@@ -74,18 +74,18 @@ class EventHubTest {
 
     @Test void failedSendRemovesAndClosesSession() {
         var calls = new ArrayList<String>();
-        var hub = new EventHub(new JsonMapper(), null, null);
+        var hub = new EventHub(new JsonMapper(), null, null, null, null);
         UUID w = UUID.randomUUID();
         hub.register(w, session(w, new ArrayList<>(), calls, true));
-        hub.publish(w, status("1", "working"));
+        hub.deliver(w, status("1", "working"));
         assertThat(calls).containsExactly("close");
         assertThat(hub.sessions).doesNotContainKey(w);
-        hub.publish(w, status("2", "idle"));
+        hub.deliver(w, status("2", "idle"));
         assertThat(calls).containsExactly("close");
     }
 
     @Test void unregisterLastSessionRemovesWorkspaceSet() {
-        var hub = new EventHub(new JsonMapper(), null, null);
+        var hub = new EventHub(new JsonMapper(), null, null, null, null);
         UUID w = UUID.randomUUID();
         var s1 = session(w, new ArrayList<>(), new ArrayList<>(), false);
         var s2 = session(w, new ArrayList<>(), new ArrayList<>(), false);
@@ -101,12 +101,12 @@ class EventHubTest {
         UUID w = UUID.randomUUID();
         var agents = mock(Agents.class);
         when(agents.statuses(w)).thenReturn(Map.of("coding", "idle"));
-        var hub = new EventHub(new JsonMapper(), agents, null);
+        var hub = new EventHub(new JsonMapper(), agents, null, null, null);
         hub.sessions = new ConcurrentHashMap<>() {
             @Override public Set<ConcurrentWebSocketSessionDecorator> compute(UUID key,
                     BiFunction<? super UUID, ? super Set<ConcurrentWebSocketSessionDecorator>, ? extends Set<ConcurrentWebSocketSessionDecorator>> f) {
                 var result = super.compute(key, f);
-                var publisher = new Thread(() -> hub.publish(w, status("5", "working")));
+                var publisher = new Thread(() -> hub.deliver(w, status("5", "working")));
                 publisher.start();
                 try {
                     publisher.join(300);
