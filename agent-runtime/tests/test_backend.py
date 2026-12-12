@@ -106,3 +106,23 @@ async def test_event_strips_nul_and_409_is_false():
     assert await client(handler).event("e1", "TASK_FAILED", {"error": "a\u0000b"}) is False
     assert b"\\u0000" not in bodies[0] and b"ab" in bodies[0]
     assert len(bodies) == 1
+
+
+async def test_claim_carries_connections_and_resume():
+    resume = {"approvalId": "a1", "decision": "approve", "reason": None}
+    body = {**CLAIM, "connections": {"c1": {"kind": "github", "token": "t"}}, "resume": resume}
+    c = await client(lambda r: httpx.Response(200, json=body)).claim()
+    assert c.connections["c1"]["token"] == "t" and c.resume == resume
+
+
+async def test_request_approval_returns_id_or_none_on_409():
+    seen = []
+
+    def handler(r):
+        seen.append(r.url.path)
+        return httpx.Response(201, json={"approvalId": "a1"}) if len(seen) == 1 else httpx.Response(409)
+
+    c = client(handler)
+    assert await c.request_approval("e1", "github.x", {"a": 1}) == "a1"
+    assert await c.request_approval("e1", "github.x", {"a": 1}) is None
+    assert seen[0] == "/internal/executions/e1/approvals"
