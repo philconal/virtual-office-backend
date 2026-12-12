@@ -68,7 +68,7 @@ public final class WorkflowSteps {
         public final int stepIndex;
         public final String stepId;
 
-        InvalidStep(int index, String id, String message) {
+        public InvalidStep(int index, String id, String message) {
             super(HttpStatus.BAD_REQUEST, "Bước " + (index + 1) + (id == null ? "" : " (" + id + ")") + ": " + message);
             this.stepIndex = index;
             this.stepId = id;

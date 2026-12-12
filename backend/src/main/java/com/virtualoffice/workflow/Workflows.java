@@ -91,10 +91,19 @@ public class Workflows {
         return get(ws, id);
     }
 
+    /**
+     * Nhóm đang dùng quy trình thì không lưu trữ được (409): nhóm sẽ không chạy được yêu cầu nào. Khoá dòng quy trình trước,
+     * rồi mới đếm nhóm ở câu lệnh sau, để nhóm đang lưu (giữ FOR SHARE trên dòng này) commit xong thì mới được đếm.
+     */
+    @Transactional
     public void archive(UUID ws, UUID id) {
-        int n = db.sql("UPDATE workflows SET archived_at = now() WHERE id = ? AND workspace_id = ? AND archived_at IS NULL")
-                .params(id, ws).update();
-        if (n == 0) throw notFound(id);
+        db.sql("SELECT id FROM workflows WHERE id = ? AND workspace_id = ? AND archived_at IS NULL FOR UPDATE")
+                .params(id, ws).query(UUID.class).optional().orElseThrow(() -> notFound(id));
+        var used = db.sql("SELECT name FROM teams WHERE workflow_id = ? AND archived_at IS NULL ORDER BY name").param(id)
+                .query(String.class).list();
+        if (!used.isEmpty())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Quy trình đang được nhóm dùng: " + String.join(", ", used));
+        db.sql("UPDATE workflows SET archived_at = now() WHERE id = ?").param(id).update();
     }
 
     public List<Version> versions(UUID ws, UUID id) {
