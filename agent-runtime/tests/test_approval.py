@@ -87,13 +87,13 @@ async def test_resume_rejected_tells_model(monkeypatch, tmp_path):
     assert client.events[-1][0] == "TASK_COMPLETED"
 
 
-async def test_lost_lease_on_approval_request_stops_quietly(monkeypatch, tmp_path):
+async def test_refused_approval_request_reports_cancelled(monkeypatch, tmp_path):
     async with fake_github() as (url, _):
         graph = await make_graph(monkeypatch, tmp_path, url, InMemorySaver(), [review_call()])
         client = Client(approval=None)
         lease = Lease(client, "e1")
         await run_execution(claimed(), lease, graph)
-    assert lease.lost.is_set() and client.events == [("AGENT_TOOL_STARTED", {"tool": TOOL, "args": ARGS})]
+    assert client.events == [("AGENT_TOOL_STARTED", {"tool": TOOL, "args": ARGS}), ("TASK_CANCELLED", {})]
 
 
 async def test_revoked_token_fails_task(monkeypatch, tmp_path):

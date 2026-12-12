@@ -43,7 +43,7 @@ class InternalController {
 
     @PostMapping("/internal/executions/{id}/heartbeat")
     ResponseEntity<Map<String, Boolean>> heartbeat(@PathVariable UUID id, @Valid @RequestBody WorkerIn in) {
-        return queue.heartbeat(id, in.workerId()) ? ResponseEntity.ok(Map.of("cancel", true)) : ResponseEntity.noContent().build();
+        return queue.touch(id, in.workerId()) ? ResponseEntity.ok(Map.of("cancel", true)) : ResponseEntity.noContent().build();
     }
 
     @PostMapping("/internal/executions/{id}/events")

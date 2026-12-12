@@ -68,6 +68,10 @@ public class Approvals {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "decision phải là approve hoặc reject");
         var events = new ArrayList<ExecutionQueue.Stored>();
         tx.executeWithoutResult(s -> {
+            db.sql("""
+                    SELECT e.id FROM agent_approvals p JOIN agent_executions e ON e.id = p.execution_id
+                    JOIN agents a ON a.id = e.agent_id WHERE p.id = ? AND a.workspace_id = ? FOR UPDATE OF e""")
+                    .params(approvalId, workspaceId).query(UUID.class).optional();
             var executionId = db.sql("""
                     UPDATE agent_approvals p SET status = :st, reason = :r, decided_by = :u, decided_at = now()
                     FROM agent_executions e JOIN agents a ON a.id = e.agent_id

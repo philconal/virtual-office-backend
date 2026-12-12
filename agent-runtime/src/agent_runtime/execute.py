@@ -81,7 +81,7 @@ async def run_execution(claimed, lease, graph) -> None:
             if asked:
                 if not lease.lost.is_set() and await lease.client.request_approval(
                         claimed.execution_id, public_name(asked["tool"]), asked["args"]) is None:
-                    lease.lose()
+                    await lease.event("TASK_CANCELLED", {})
                 return
             await lease.event("TASK_COMPLETED", {"result": result})
         except BackendUnavailable:

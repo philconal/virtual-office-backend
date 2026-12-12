@@ -59,7 +59,7 @@ public class ExecutionQueue {
                         UPDATE agent_executions e SET status = 'running', attempts = attempts + 1, worker_id = :worker, claimed_at = now()
                         WHERE e.id = (
                           SELECT q.id FROM agent_executions q
-                          WHERE q.status = 'queued'
+                          WHERE q.status = 'queued' AND q.cancel_requested_at IS NULL
                             AND NOT EXISTS (SELECT 1 FROM agent_executions r WHERE r.agent_id = q.agent_id AND r.status IN ('running', 'waiting_approval'))
                           ORDER BY q.created_at
                           FOR UPDATE SKIP LOCKED
@@ -115,10 +115,6 @@ public class ExecutionQueue {
         return Optional.ofNullable(claimed);
     }
 
-    public boolean heartbeat(UUID executionId, String workerId) {
-        return touch(executionId, workerId);
-    }
-
     public String record(UUID executionId, String workerId, String type, Map<String, Object> payload) {
         if (!WORKER_TYPES.contains(type)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "type not allowed: " + type);
         var events = new ArrayList<Stored>();
@@ -148,7 +144,8 @@ public class ExecutionQueue {
         tx.executeWithoutResult(s -> {
             for (var r : db.sql("""
                     SELECT id FROM agent_executions
-                    WHERE status = 'running' AND cancel_requested_at < now() - interval '60 seconds'
+                    WHERE status = 'running' AND cancel_requested_at IS NOT NULL
+                      AND (cancel_requested_at < now() - interval '60 seconds' OR claimed_at < now() - interval '120 seconds')
                     FOR UPDATE""").query().listOfRows()) {
                 UUID id = (UUID) r.get("id");
                 if (finish(id, List.of("running"), "cancelled", "error", null)) cancelled(events, id);
@@ -174,7 +171,7 @@ public class ExecutionQueue {
         publish(events);
     }
 
-    private boolean touch(UUID executionId, String workerId) {
+    public boolean touch(UUID executionId, String workerId) {
         var cancel = db.sql("""
                 UPDATE agent_executions SET claimed_at = now() WHERE id = ? AND status = 'running' AND worker_id = ?
                 RETURNING cancel_requested_at IS NOT NULL""")
@@ -204,15 +201,18 @@ public class ExecutionQueue {
     public String cancel(UUID workspaceId, UUID taskId) {
         var events = new ArrayList<Stored>();
         String status = tx.execute(s -> {
-            var tree = db.sql("""
+            UUID root = db.sql("""
+                    SELECT e.id FROM tasks t JOIN agent_executions e ON e.task_id = t.id
+                    WHERE t.id = ? AND t.workspace_id = ? FOR UPDATE OF e""")
+                    .params(taskId, workspaceId).query(UUID.class).optional()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no task " + taskId));
+            if (!cancelOne(events, root)) throw new ResponseStatusException(HttpStatus.CONFLICT, "task already finished");
+            db.sql("""
                     WITH RECURSIVE tree AS (
-                      SELECT id, 0 AS depth FROM tasks WHERE id = :t AND workspace_id = :w
+                      SELECT id, 1 AS depth FROM tasks WHERE parent_task_id = :t
                       UNION ALL SELECT c.id, tree.depth + 1 FROM tasks c JOIN tree ON c.parent_task_id = tree.id)
                     SELECT e.id FROM tree JOIN agent_executions e ON e.task_id = tree.id ORDER BY tree.depth""")
-                    .param("t", taskId).param("w", workspaceId).query(UUID.class).list();
-            if (tree.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no task " + taskId);
-            if (!cancelOne(events, tree.get(0))) throw new ResponseStatusException(HttpStatus.CONFLICT, "task already finished");
-            tree.stream().skip(1).forEach(id -> cancelOne(events, id));
+                    .param("t", taskId).query(UUID.class).list().forEach(id -> cancelOne(events, id));
             return db.sql("SELECT status FROM tasks WHERE id = ?").param(taskId).query(String.class).single();
         });
         publish(events);

@@ -1,6 +1,7 @@
 package com.virtualoffice.task;
 
 import com.virtualoffice.agent.Agents;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -74,13 +75,14 @@ public class Tasks {
         return taskId;
     }
 
-    public List<TaskView> list(UUID workspaceId, String slug, int limit, Instant before) {
+    public List<TaskView> list(UUID workspaceId, String slug, int limit, Instant before, UUID beforeId) {
         return db.sql("""
                 SELECT t.id, a.slug AS agent_id, t.input, t.status, t.result, t.error, t.created_at, t.finished_at
                 FROM tasks t JOIN agents a ON a.id = t.agent_id
                 WHERE t.workspace_id = :w AND (CAST(:s AS text) IS NULL OR a.slug = :s)
-                  AND (CAST(:b AS timestamptz) IS NULL OR t.created_at < :b)
-                ORDER BY t.created_at DESC, t.id LIMIT :l""")
-                .param("w", workspaceId).param("s", slug).param("b", before == null ? null : java.sql.Timestamp.from(before)).param("l", limit).query(TaskView.class).list();
+                  AND (CAST(:b AS timestamptz) IS NULL OR t.created_at < :b
+                       OR (t.created_at = :b AND t.id < CAST(:bi AS uuid)))
+                ORDER BY t.created_at DESC, t.id DESC LIMIT :l""")
+                .param("w", workspaceId).param("s", slug).param("b", before == null ? null : Timestamp.from(before)).param("bi", beforeId).param("l", limit).query(TaskView.class).list();
     }
 }

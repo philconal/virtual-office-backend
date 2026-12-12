@@ -1,6 +1,8 @@
 package com.virtualoffice.event;
 
+import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -45,7 +47,7 @@ public class EventQueries {
 
     public List<OfficeEvent> feed(UUID workspaceId, String before, int limit) {
         String cursor = "";
-        Map<String, Object> p = new java.util.HashMap<>(Map.of("w", workspaceId, "l", limit));
+        Map<String, Object> p = new HashMap<>(Map.of("w", workspaceId, "l", limit));
         if (before != null) {
             boolean ws = before.startsWith("w");
             String id = ws ? before.substring(1) : before;
@@ -59,10 +61,10 @@ public class EventQueries {
                             : """
                             SELECT ev.created_at FROM execution_events ev JOIN agent_executions e ON e.id = ev.execution_id
                             JOIN agents a ON a.id = e.agent_id WHERE ev.id = ? AND a.workspace_id = ?""")
-                    .params(n, workspaceId).query(java.sql.Timestamp.class).optional()
+                    .params(n, workspaceId).query(Timestamp.class).optional()
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no event " + before)).toInstant();
             cursor = "WHERE (ts, src, id) < (:ts, :src, :id)";
-            p.put("ts", java.sql.Timestamp.from(ts));
+            p.put("ts", Timestamp.from(ts));
             p.put("src", ws ? 0 : 1);
             p.put("id", n);
         }

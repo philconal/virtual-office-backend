@@ -100,4 +100,15 @@ class EventQueriesApiTest extends IntegrationTest {
         var older = get("/api/tasks?before=" + created, token).getBody();
         assertThat(JsonPath.<List<String>>read(older, "$[*].id")).hasSize(1).doesNotContain(second.toString());
     }
+
+    @Test void tasksCursorKeepsSameTimestamp() {
+        String token = login();
+        for (int i = 0; i < 3; i++) createTask("coding", token);
+        db.sql("UPDATE tasks SET created_at = '2026-01-01T00:00:00Z'").update();
+        var first = get("/api/tasks?limit=2", token).getBody();
+        var rest = get("/api/tasks?before=" + JsonPath.<String>read(first, "$[1].createdAt") + "&beforeId=" + JsonPath.<String>read(first, "$[1].id"), token).getBody();
+        var ids = new HashSet<>(JsonPath.<List<String>>read(first, "$[*].id"));
+        ids.addAll(JsonPath.<List<String>>read(rest, "$[*].id"));
+        assertThat(ids).hasSize(3);
+    }
 }

@@ -54,7 +54,8 @@ class TaskController {
     @GetMapping("/api/tasks")
     List<Tasks.TaskView> list(@AuthenticationPrincipal Jwt jwt, @RequestParam(required = false) String agent,
             @RequestParam(defaultValue = "50") int limit,
-            @RequestParam(required = false) Instant before) {
-        return tasks.list(CurrentUser.from(jwt, workspaces).workspaceId(), agent, Math.max(1, Math.min(limit, 200)), before);
+            @RequestParam(required = false) Instant before,
+            @RequestParam(required = false) UUID beforeId) {
+        return tasks.list(CurrentUser.from(jwt, workspaces).workspaceId(), agent, Math.max(1, Math.min(limit, 200)), before, beforeId);
     }
 }

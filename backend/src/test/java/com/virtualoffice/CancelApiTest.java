@@ -159,4 +159,14 @@ class CancelApiTest extends IntegrationTest {
         assertThat(cancel(failed).getStatusCode().value()).isEqualTo(409);
         assertThat(cancel(UUID.randomUUID()).getStatusCode().value()).isEqualTo(404);
     }
+
+    @Test void cancelRequestedSurvivesLeaseExpiry() {
+        UUID t = task("coding");
+        UUID exec = claim("w1");
+        db.sql("UPDATE agent_executions SET claimed_at = now() - interval '121 seconds' WHERE id = ?").param(exec).update();
+        cancel(t);
+        queue.sweepExpiredLeases();
+        assertThat(status(t)).isEqualTo("cancelled");
+        assertThat(postInternal("/internal/executions/claim", Map.of("workerId", "w2")).getStatusCode().value()).isEqualTo(204);
+    }
 }
