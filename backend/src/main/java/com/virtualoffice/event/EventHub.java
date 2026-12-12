@@ -1,31 +1,78 @@
 package com.virtualoffice.event;
 
+import com.virtualoffice.agent.Agents;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
 import tools.jackson.databind.json.JsonMapper;
 
 @Component
-public class EventHub {
-    private final Map<UUID, Set<WebSocketSession>> sessions = new ConcurrentHashMap<>();
+public class EventHub extends TextWebSocketHandler {
+    private final Map<UUID, Set<ConcurrentWebSocketSessionDecorator>> sessions = new ConcurrentHashMap<>();
     private final Map<String, Long> lastStatus = new ConcurrentHashMap<>();
     private final JsonMapper json;
+    private final Agents agents;
 
-    EventHub(JsonMapper json) {
+    EventHub(JsonMapper json, Agents agents) {
         this.json = json;
+        this.agents = agents;
     }
 
-    public void register(UUID workspaceId, WebSocketSession s) {
-        sessions.computeIfAbsent(workspaceId, k -> ConcurrentHashMap.newKeySet()).add(s);
+    @Override
+    public void afterConnectionEstablished(WebSocketSession session) {
+        UUID workspaceId = (UUID) session.getAttributes().get("workspaceId");
+        var d = register(workspaceId, session);
+        synchronized (d) {
+            var snapshot = new OfficeEvent("snapshot", "SNAPSHOT", null, null, Instant.now().toString(),
+                    Map.of("agents", agents.statuses(workspaceId)));
+            send(workspaceId, d, new TextMessage(json.writeValueAsString(snapshot)));
+        }
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        unregister((UUID) session.getAttributes().get("workspaceId"), session);
+    }
+
+    public ConcurrentWebSocketSessionDecorator register(UUID workspaceId, WebSocketSession s) {
+        var d = new ConcurrentWebSocketSessionDecorator(s, 5000, 512 * 1024);
+        sessions.compute(workspaceId, (k, set) -> {
+            if (set == null) set = ConcurrentHashMap.newKeySet();
+            set.add(d);
+            return set;
+        });
+        return d;
     }
 
     public void unregister(UUID workspaceId, WebSocketSession s) {
-        var set = sessions.get(workspaceId);
-        if (set != null) set.remove(s);
+        remove(workspaceId, d -> d.getDelegate() == s);
+    }
+
+    private void remove(UUID workspaceId, java.util.function.Predicate<ConcurrentWebSocketSessionDecorator> match) {
+        sessions.computeIfPresent(workspaceId, (k, set) -> {
+            set.removeIf(match);
+            return set.isEmpty() ? null : set;
+        });
+    }
+
+    private void send(UUID workspaceId, ConcurrentWebSocketSessionDecorator d, TextMessage msg) {
+        try {
+            d.sendMessage(msg);
+        } catch (Exception ex) {
+            remove(workspaceId, x -> x == d);
+            try {
+                d.close();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     public void publish(UUID workspaceId, OfficeEvent e) {
@@ -45,13 +92,9 @@ public class EventHub {
         var set = sessions.get(workspaceId);
         if (set == null) return;
         var msg = new TextMessage(json.writeValueAsString(e));
-        for (var s : set) {
-            try {
-                synchronized (s) {
-                    s.sendMessage(msg);
-                }
-            } catch (Exception ex) {
-                set.remove(s);
+        for (var d : set) {
+            synchronized (d) {
+                send(workspaceId, d, msg);
             }
         }
     }

@@ -1,0 +1,53 @@
+package com.virtualoffice.event;
+
+import com.virtualoffice.workspace.Workspaces;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.server.ServerHttpRequest;
+import org.springframework.http.server.ServerHttpResponse;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.config.annotation.EnableWebSocket;
+import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
+import org.springframework.web.socket.server.HandshakeInterceptor;
+import org.springframework.web.util.UriComponentsBuilder;
+
+@Configuration
+@EnableWebSocket
+class WebSocketConfig implements WebSocketConfigurer {
+    private final EventHub hub;
+    private final JwtDecoder decoder;
+    private final Workspaces workspaces;
+
+    WebSocketConfig(EventHub hub, JwtDecoder decoder, Workspaces workspaces) {
+        this.hub = hub;
+        this.decoder = decoder;
+        this.workspaces = workspaces;
+    }
+
+    @Override
+    public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
+        registry.addHandler(hub, "/ws").addInterceptors(new HandshakeInterceptor() {
+            @Override
+            public boolean beforeHandshake(ServerHttpRequest req, ServerHttpResponse res, WebSocketHandler h, Map<String, Object> attrs) {
+                try {
+                    String token = UriComponentsBuilder.fromUri(req.getURI()).build().getQueryParams().getFirst("token");
+                    var workspace = workspaces.firstFor(UUID.fromString(decoder.decode(token).getSubject()));
+                    if (workspace.isPresent()) {
+                        attrs.put("workspaceId", workspace.get().id());
+                        return true;
+                    }
+                } catch (RuntimeException ignored) {
+                }
+                res.setStatusCode(HttpStatus.UNAUTHORIZED);
+                return false;
+            }
+
+            @Override
+            public void afterHandshake(ServerHttpRequest req, ServerHttpResponse res, WebSocketHandler h, Exception ex) { }
+        }).setAllowedOriginPatterns("*");
+    }
+}

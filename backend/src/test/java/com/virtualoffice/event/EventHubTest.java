@@ -23,12 +23,13 @@ class EventHubTest {
                 new Class<?>[] {WebSocketSession.class}, (p, m, a) -> {
                     if (m.getName().equals("sendMessage")) sent.add(((TextMessage) a[0]).getPayload());
                     return switch (m.getName()) {
+                        case "isOpen" -> true;
                         case "hashCode" -> System.identityHashCode(p);
                         case "equals" -> p == a[0];
                         default -> null;
                     };
                 });
-        var hub = new EventHub(new JsonMapper());
+        var hub = new EventHub(new JsonMapper(), null);
         UUID w = UUID.randomUUID();
         hub.register(w, session);
         hub.publish(w, status("11", "working"));
