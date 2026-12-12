@@ -46,11 +46,10 @@ Tag image đang chạy nằm ở `tags.env` (`BACKEND_TAG`, `WORKER_TAG` / `WEB_
    cp .env.example .env && chmod 600 .env   # WEB_DOMAIN, API_HOST=API_DOMAIN
    ./deploy.sh web latest
    ```
-4. Image GHCR: package mới tạo ở lần push đầu là riêng tư. Đổi `vo-backend`, `vo-worker`, `vo-web`, `vo-kit` sang Public
-   (github.com/users/philconal/packages/container/package/`<package>` → Package settings → Change visibility), hoặc
-   `docker login ghcr.io` trên máy chủ bằng PAT chỉ có `read:packages`. `vo-kit` phải Public (hoặc cấp quyền đọc cho repo
-   `virtual-office-backend` ở "Manage Actions access"), không thì job `image` của backend không kéo được kit.
-   Mỗi package do repo tự đẩy nên đã gắn sẵn repo đó, không cần cấp quyền ghi bằng tay.
+4. Image GHCR: `vo-backend`, `vo-worker`, `vo-web`, `vo-kit` do chính repo của nó đẩy bằng `GITHUB_TOKEN`, nên tự gắn với
+   repo đó và theo repo public (đã kiểm 12/12: kéo ẩn danh được), máy chủ không cần `docker login`. Job `image` của
+   backend kéo `vo-kit:latest` cũng nhờ vậy; nếu sau này đổi package sang Private thì phải cấp quyền đọc cho repo
+   `virtual-office-backend` ở "Manage Actions access" của `vo-kit` và `docker login ghcr.io` trên máy chủ.
 
 ### Chuyển từ monorepo `virtual-office` (một compose project `deploy`, edge chung)
 
