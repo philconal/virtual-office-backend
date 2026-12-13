@@ -59,6 +59,8 @@ async def test_demo_scripts_follow_the_flow():
     assert json.loads((await run("meeting_close"))[-1][1]["result"])["needMoreRounds"] is False
     assert json.loads((await run("review"))[-1][1]["result"])["passed"] is True
     assert json.loads((await run("alert_decision"))[-1][1]["result"])["action"] == "wait"
+    own = json.loads((await run("split", "Plan: x\n\nNgười trong nhóm (agent: vai trò):\n- lead: leader\n- qa: Tester\n\nChia plan."))[-1][1]["result"])
+    assert [p["agent"] for p in own["parts"]] == ["qa"]
     failed = json.loads((await run("alert_decision", "Tracker cảnh báo: Phần việc lỗi hoặc bị huỷ."))[-1][1]["result"])
     assert failed["action"] == "drop"
     business = json.loads((await run("plan"))[-1][1]["result"])

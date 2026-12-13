@@ -4,6 +4,7 @@ Each DemoGraph streams the same LangGraph "updates" chunks a real agent would; t
 README.md and the Assistant really delegates to it, so desks, events and the panel all move.
 """
 import asyncio
+import re
 import json
 from types import SimpleNamespace
 
@@ -104,9 +105,12 @@ def scripted(schema: str, config: dict, text: str) -> dict:
                 "branches": ["feature/demo"] if technical else [],
                 "tasks": [f"Phần của {m.get('name')}" for m in members] or ["Phần việc chính"]}
     if schema == "split":
+        # Đầu vào liệt kê đúng nhóm của yêu cầu; config["teams"] gộp mọi nhóm leader dẫn nên chỉ là đường lùi.
+        roster = re.findall(r"^- ([\w-]+): (.+)$", text.split("Người trong nhóm (agent: vai trò):", 1)[1], re.M) if "Người trong nhóm (agent: vai trò):" in text else []
+        crew = [{"slug": s, "name": s, "role": role} for s, role in roster if role != "leader"] or members
         return {"parts": [{"title": f"Phần của {m.get('name')}", "details": "Demo: làm phần việc theo vai trò.",
                            "role": m.get("role"), "agent": m.get("slug"), "dueInHours": 4, "needsPerson": False}
-                          for m in members]}
+                          for m in crew]}
     if schema == "review":
         return {"passed": True, "issues": []}
     if schema == "alert_decision":
