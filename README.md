@@ -34,7 +34,9 @@ The UI: clone [virtual-office-web](https://github.com/philconal/virtual-office-w
 [virtual-office-kit](https://github.com/philconal/virtual-office-kit) next to this repo, then
 `cd ../virtual-office-web && npm install && npm run dev`: Vite proxies `/api` and `/ws` to `http://localhost:8080`
 (`API_URL`) and serves `../virtual-office-kit/out/kit` under `/kit`. Open http://localhost:5173 and log in with
-`ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+`ADMIN_EMAIL` / `ADMIN_PASSWORD`. The proxy keeps the browser's `Origin`, so the dev compose allows
+`http://localhost:5173` and `http://127.0.0.1:5173` by default (`APP_CORS_ORIGINS`); if Vite runs on another port (5173 taken), set
+`APP_CORS_ORIGINS=http://localhost:<port>` in `.env` and `docker compose up -d backend`, otherwise login answers 403.
 
 Two backend instances (events and presence fan out through Postgres LISTEN/NOTIFY):
 `docker compose --profile scale up --scale backend=2` (Caddy round-robins on `127.0.0.1:8090`; run the web dev server
