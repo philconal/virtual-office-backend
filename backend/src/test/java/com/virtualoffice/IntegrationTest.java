@@ -20,7 +20,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
         "app.admin-password=password123",
         "app.master-key=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
         // Không test nào được gọi Telegram thật; chỉ TelegramApiTest bật poller và trỏ vào server giả.
-        "app.telegram.api-base=http://127.0.0.1:9", "app.telegram.poller-enabled=false"})
+        "app.telegram.api-base=http://127.0.0.1:9", "app.telegram.poller-enabled=false",
+        // Báo cáo sáng theo giờ thật sẽ chen tin vào outbox của test khác; ReportApiTest gọi scan với thời điểm cố định.
+        "app.morning-report-enabled=false"})
 @ImportTestcontainers(IntegrationTest.class)
 abstract class IntegrationTest {
     @ServiceConnection

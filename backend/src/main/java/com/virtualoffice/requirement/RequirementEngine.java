@@ -64,7 +64,8 @@ public class RequirementEngine {
             "alert_decision", Map.of("action", String.class, "reason", String.class),
             "review", Map.of("passed", Boolean.class, "issues", List.class),
             "meeting_turn", Map.of("text", String.class),
-            "meeting_close", Map.of("summary", String.class, "decisions", List.class, "needMoreRounds", Boolean.class));
+            "meeting_close", Map.of("summary", String.class, "decisions", List.class, "needMoreRounds", Boolean.class),
+            "report", Map.of("summary", String.class, "parts", List.class, "unfinished", List.class));
 
     /** Kết quả {@link #answer}: không ném lỗi, vì handler Telegram gọi trong transaction của update (lỗi = mất cả tin trả lời). */
     public enum Answer { OK, NOT_WAITING, NOT_FOUND, INVALID }
@@ -208,6 +209,8 @@ public class RequirementEngine {
             case "assign" -> assign(r);
             case "review" -> review(r);
             case "meeting" -> startMeeting(r);
+            case "report" -> coordinate(r, "report", "\n\n" + planText(r) + "\n\nKết quả các phần việc:\n" + partResults(r)
+                    + "\n\nViết báo cáo cuối cho owner: tóm tắt, từng phần việc (người làm, trạng thái, kết quả ngắn), việc chưa xong và lý do.");
             default -> block(r, "Loại bước \"" + r.step().type() + "\" chưa chạy được trên phiên bản này");
         }
     }
@@ -221,8 +224,35 @@ public class RequirementEngine {
             case "assign" -> split(r, output, "working");
             case "review" -> split(r, output, "reworking");
             case "meeting" -> applyMeeting(r, output);
+            case "report" -> reported(r, output);
             default -> block(r, "Loại bước \"" + r.step().type() + "\" chưa chạy được trên phiên bản này");
         }
+    }
+
+    // ---- Báo cáo cuối (FR-10.1–10.2) ----
+
+    /** Lưu báo cáo vào yêu cầu, ghi hội thoại, gửi mọi owner đã liên kết; report là bước cuối nên advance đóng yêu cầu ở {@code done}. */
+    private void reported(Current r, Map<String, Object> report) {
+        var text = new StringBuilder("Báo cáo cuối yêu cầu \"" + r.title() + "\":\n" + report.get("summary"));
+        var parts = (List<?>) report.get("parts");
+        if (!parts.isEmpty()) text.append("\n\nPhần việc:");
+        for (Object o : parts) {
+            if (!(o instanceof Map<?, ?> p)) {
+                block(r, "Kết quả bước không đúng schema report: mỗi phần việc phải là một object");
+                return;
+            }
+            text.append("\n- ").append(p.get("title")).append(" (").append(p.get("agent")).append(", ").append(p.get("status"))
+                    .append("): ").append(p.get("result"));
+        }
+        var unfinished = ((List<?>) report.get("unfinished")).stream().map(String::valueOf).toList();
+        if (!unfinished.isEmpty()) text.append("\n\nChưa xong:\n").append(numbered(unfinished));
+        db.sql("UPDATE requirements SET report = CAST(? AS jsonb) WHERE id = ?").params(json.writeValueAsString(report), r.id()).update();
+        message(r.id(), "out", null, r.leader(), "report", text.toString(), null);
+        String id = r.id().toString();
+        telegram.sendToOwners(r.workspaceId(), text.toString(), null, Map.of("requirementId", id, "kind", "report"));
+        queue.publishWorkspace(r.workspaceId(), "REPORT_SENT", r.leader(), Map.of("requirementId", id,
+                "summary", String.valueOf(report.get("summary"))));
+        advance(r);
     }
 
     // ---- Họp (thiết kế D4, mục 5; FR-5.1–5.3, FR-5.7, NFR-6) ----

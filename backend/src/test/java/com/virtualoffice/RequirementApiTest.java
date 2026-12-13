@@ -231,12 +231,15 @@ class RequirementApiTest extends IntegrationTest {
     }
 
     @Test void stepTypesNotImplementedYetBlockWithReason() {
-        // report chưa có nhánh chạy (VIRT-71); đổi sang loại khác khi nó có.
-        String reportTeam = team(workflow(List.of(step("r", "report"))));
-        var res = create(reportTeam, owner);
+        // Mọi loại trong menu đã chạy được: loại lạ chỉ có khi ghi thẳng phiên bản (vd dữ liệu từ phiên bản backend mới hơn).
+        String wf = workflow(List.of(step("r", "report")));
+        String unknownTeam = team(wf);
+        db.sql("INSERT INTO workflow_versions (workflow_id, version, steps) VALUES (?, 2, CAST(? AS jsonb))")
+                .params(UUID.fromString(wf), "[{\"id\": \"d\", \"type\": \"dance\", \"label\": \"Nhảy\", \"options\": {}}]").update();
+        var res = create(unknownTeam, owner);
         assertThat(res.getStatusCode().value()).as(res.getBody()).isEqualTo(201);
         assertThat(JsonPath.<String>read(res.getBody(), "$.status")).isEqualTo("blocked");
-        assertThat(JsonPath.<String>read(res.getBody(), "$.history[-1].reason")).contains("\"report\"");
+        assertThat(JsonPath.<String>read(res.getBody(), "$.history[-1].reason")).contains("\"dance\"");
         assertThat(tasks(UUID.fromString(JsonPath.read(res.getBody(), "$.id")))).isEmpty();
     }
 
