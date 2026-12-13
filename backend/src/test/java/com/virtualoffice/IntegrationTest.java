@@ -18,7 +18,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
         "app.internal-token=test-internal-token-0123456789abcdef0123",
         "app.admin-email=admin@example.com",
         "app.admin-password=password123",
-        "app.master-key=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="})
+        "app.master-key=MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+        // Không test nào được gọi Telegram thật; chỉ TelegramApiTest bật poller và trỏ vào server giả.
+        "app.telegram.api-base=http://127.0.0.1:9", "app.telegram.poller-enabled=false"})
 @ImportTestcontainers(IntegrationTest.class)
 abstract class IntegrationTest {
     @ServiceConnection
