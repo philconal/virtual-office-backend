@@ -20,7 +20,7 @@ class CatalogApiTest extends IntegrationTest {
     @Test void builtinsListed() {
         var body = get("/api/tools", login()).getBody();
         assertThat(JsonPath.<List<String>>read(body, "$.builtin[*].name"))
-                .containsExactly("list_dir", "grep", "read_file", "web_search", "delegate");
+                .containsExactly("list_dir", "grep", "read_file", "web_search", "delegate", "status_overview");
         assertThat(JsonPath.<List<String>>read(body, "$.builtin[?(@.name=='web_search')].requires")).containsExactly("anthropic");
         assertThat(JsonPath.<List<Boolean>>read(body, "$.builtin[?(@.name=='delegate')].readOnly")).containsExactly(false);
         assertThat(JsonPath.<List<String>>read(body, "$.builtin[?(@.name=='grep')].description")).containsExactly("Tìm theo regex trong file (chỉ đọc)");

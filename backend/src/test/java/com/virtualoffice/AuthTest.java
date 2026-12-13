@@ -70,13 +70,13 @@ class AuthTest extends IntegrationTest {
         assertThat(JsonPath.<String>read(res.getBody(), "$.workspace.name")).isEqualTo("Văn phòng của tôi");
     }
 
-    @Test void seedRanOnceWithThreeAgents() throws Exception {
+    @Test void seedRanOnceWithTheDefaultAgents() throws Exception {
         seed.run(null);
         assertThat(db.sql("SELECT count(*) FROM users").query(Integer.class).single()).isEqualTo(1);
         assertThat(db.sql("""
                 SELECT a.slug FROM agents a JOIN workspace_members m ON m.workspace_id = a.workspace_id
                 JOIN users u ON u.id = m.user_id WHERE u.email = 'admin@example.com' ORDER BY a.slug""").query(String.class).list())
-                .isEqualTo(List.of("assistant", "coding", "research"));
+                .isEqualTo(List.of("assistant", "coding", "research", "tracker"));
     }
 
     @Test void internalNeedsToken() {

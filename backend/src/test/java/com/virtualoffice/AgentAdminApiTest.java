@@ -23,7 +23,7 @@ class AgentAdminApiTest extends IntegrationTest {
     @BeforeEach @AfterEach void reset() {
         db.sql("DELETE FROM workspace_events").update();
         db.sql("DELETE FROM connections").update();
-        db.sql("DELETE FROM agents WHERE slug NOT IN ('assistant', 'coding', 'research')").update();
+        db.sql("DELETE FROM agents WHERE slug NOT IN ('assistant', 'coding', 'research', 'tracker')").update();
         db.sql("DELETE FROM tasks").update();
     }
 
@@ -99,7 +99,7 @@ class AgentAdminApiTest extends IntegrationTest {
         m = body("A");
         m.put("maxSteps", 0);
         assertThat(error(create(m))).contains("maxSteps");
-        assertThat(db.sql("SELECT count(*) FROM agents").query(Long.class).single()).isEqualTo(3);
+        assertThat(db.sql("SELECT count(*) FROM agents WHERE slug NOT IN ('assistant', 'coding', 'research', 'tracker')").query(Long.class).single()).isZero();
     }
 
     @Test void webSearchNeedsAnthropic() {
@@ -213,7 +213,7 @@ class AgentAdminApiTest extends IntegrationTest {
     }
 
     @Test void delegateNeedsAnotherActiveAgent() {
-        db.sql("UPDATE agents SET archived_at = now() WHERE slug IN ('assistant', 'coding', 'research')").update();
+        db.sql("UPDATE agents SET archived_at = now() WHERE slug IN ('assistant', 'coding', 'research', 'tracker')").update();
         try {
             var m = body("Boss");
             m.put("tools", List.of(Map.of("name", "delegate")));
@@ -221,7 +221,7 @@ class AgentAdminApiTest extends IntegrationTest {
             assertThat(res.getStatusCode().value()).isEqualTo(400);
             assertThat(error(res)).startsWith("tools: ").contains("delegate");
         } finally {
-            db.sql("UPDATE agents SET archived_at = NULL WHERE slug IN ('assistant', 'coding', 'research')").update();
+            db.sql("UPDATE agents SET archived_at = NULL WHERE slug IN ('assistant', 'coding', 'research', 'tracker')").update();
         }
     }
 }

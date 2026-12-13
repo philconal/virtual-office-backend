@@ -99,7 +99,7 @@ class TelegramApiTest extends IntegrationTest {
             Object result;
             switch (method) {
                 case "getMe" -> {
-                    if (token.contains("bad")) {
+                    if (token.contains(":bad")) { // token ngẫu nhiên là hex, có thể chứa "bad" ở giữa
                         reply(ex, 401, Map.of("ok", false, "error_code", 401, "description", "Unauthorized"));
                         return;
                     }
@@ -285,8 +285,8 @@ class TelegramApiTest extends IntegrationTest {
         assertThat(db.sql("SELECT payload->>'via' FROM workspace_events WHERE workspace_id = ? AND type = 'TELEGRAM_LINKED'")
                 .param(ws).query(String.class).single()).isEqualTo("telegram");
 
-        // Tin không handler nào nhận và /help: trả lời hướng dẫn tiếng Việt, reply vào đúng tin.
-        say(chatId, "xin chào");
+        // Lệnh không handler nào nhận và /help: trả lời hướng dẫn tiếng Việt, reply vào đúng tin (tin thường là câu hỏi cho Tracker).
+        say(chatId, "/xin-chao");
         say(chatId, "/help");
         await().atMost(Duration.ofSeconds(10)).until(() -> fake.sent(token, chatId).size() == 3);
         assertThat(fake.sent(token, chatId).subList(1, 3)).allSatisfy(m -> assertThat((String) m.get("text")).contains("/help"));
@@ -497,6 +497,30 @@ class TelegramApiTest extends IntegrationTest {
         assertThat((String) fake.sent(token, chatId).get(1).get("text")).isEqualTo("Báo cáo cuối");
         assertThat(db.sql("SELECT status FROM telegram_outbox WHERE workspace_id = ? AND text = 'Báo cáo cuối'").param(ws)
                 .query(String.class).single()).isEqualTo("sent");
+    }
+
+    @Test void plainTextIsAStatusQuestionForTheTrackerAnsweredAsAReply() {
+        createBot(token);
+        link();
+        int before = fake.sent(token, chatId).size();
+        long asked = nextMessage;
+        say(chatId, "nhóm Core đang ở đâu");
+        UUID task = await().atMost(Duration.ofSeconds(10)).until(() -> db.sql("""
+                SELECT t.id FROM tasks t JOIN agents a ON a.id = t.agent_id WHERE t.workspace_id = ? AND a.slug = 'tracker'""")
+                .param(ws).query(UUID.class).optional().orElse(null), java.util.Objects::nonNull);
+        assertThat(db.sql("SELECT input FROM tasks WHERE id = ?").param(task).query(String.class).single()).isEqualTo("nhóm Core đang ở đâu");
+        assertThat(fake.sent(token, chatId)).hasSize(before); // chưa trả lời gì cho tới khi Tracker xong
+
+        UUID exec = db.sql("""
+                UPDATE agent_executions SET status = 'running', worker_id = 'w-tg', claimed_at = now(), attempts = 1
+                WHERE task_id = ? RETURNING id""").param(task).query(UUID.class).single();
+        assertThat(postInternal("/internal/executions/" + exec + "/events", Map.of("workerId", "w-tg", "type", "TASK_COMPLETED",
+                "payload", Map.of("result", "Nhóm Core: không có việc đang chạy."))).getStatusCode().value()).isEqualTo(202);
+        await().atMost(Duration.ofSeconds(10)).until(() -> fake.sent(token, chatId).size() == before + 1);
+        var answer = fake.sent(token, chatId).get(before);
+        assertThat((String) answer.get("text")).isEqualTo("Nhóm Core: không có việc đang chạy.");
+        assertThat(answer.get("reply_parameters").toString()).contains("message_id=" + asked);
+        assertThat(db.sql("SELECT count(*) FROM status_questions WHERE workspace_id = ?").param(ws).query(Long.class).single()).isZero();
     }
 
     private static SmartLifecycle poller(ApplicationContext ctx) {

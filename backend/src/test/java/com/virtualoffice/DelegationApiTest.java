@@ -58,7 +58,7 @@ class DelegationApiTest extends IntegrationTest {
         assertThat(row.get("status")).isEqualTo("queued");
         assertThat(delegate(parent, "w1", "nope").getStatusCode().value()).isEqualTo(404);
         assertThat(db.sql("SELECT config_snapshot->'delegates' FROM agent_executions WHERE task_id = ?").param(taskId(res))
-                .query(String.class).single()).isEqualTo("[\"assistant\", \"research\"]");
+                .query(String.class).single()).isEqualTo("[\"assistant\", \"research\", \"tracker\"]");
     }
 
     @Test void childStaysInParentWorkspace() {
@@ -77,7 +77,7 @@ class DelegationApiTest extends IntegrationTest {
     @Test void snapshotListsDelegates() {
         claimed("assistant", "w1");
         assertThat(db.sql("SELECT config_snapshot->'delegates' FROM agent_executions").query(String.class).single())
-                .isEqualTo("[\"coding\", \"research\"]");
+                .isEqualTo("[\"coding\", \"research\", \"tracker\"]");
     }
 
     @Test void cannotDelegateToSelf() {
