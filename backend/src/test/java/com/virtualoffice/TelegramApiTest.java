@@ -189,6 +189,7 @@ class TelegramApiTest extends IntegrationTest {
     }
 
     @AfterEach void clean() {
+        db.sql("DELETE FROM tasks WHERE workspace_id IN (SELECT id FROM workspaces WHERE name = 'tg-test')").update();
         db.sql("DELETE FROM workspaces WHERE name = 'tg-test'").update();
     }
 
@@ -397,6 +398,37 @@ class TelegramApiTest extends IntegrationTest {
         } finally {
             poller.start();
         }
+    }
+
+    @Test void ownerReplyToMeetingMessageSpeaksInMeeting() {
+        createBot(token);
+        link();
+        for (String slug : List.of("tglead", "tgdev"))
+            db.sql("""
+                    INSERT INTO agents (workspace_id, slug, name, role, avatar, system_prompt, model, temperature)
+                    VALUES (?, ?, ?, 'Dev', 'robot', 'p', 'demo', 0.5)""").params(ws, slug, "Agent " + slug).update();
+        var wf = call(HttpMethod.POST, "/api/workflows", Map.of("name", "Flow", "steps", List.of(
+                Map.of("id", "m", "type", "meeting", "label", "Họp", "options", Map.of("roundsDefault", 1, "roundsMax", 1)),
+                Map.of("id", "r", "type", "report", "label", "Báo cáo", "options", Map.of()))));
+        var team = call(HttpMethod.POST, "/api/teams", Map.of("name", "T", "leader", "tglead", "members", List.of("tgdev"),
+                "workflowId", JsonPath.read(wf.getBody(), "$.id")));
+        var req = call(HttpMethod.POST, "/api/requirements", Map.of("teamId", JsonPath.read(team.getBody(), "$.id"), "title", "Họp thử", "body", "x"));
+        assertThat(req.getStatusCode().value()).as(req.getBody()).isEqualTo(201);
+        UUID meeting = db.sql("SELECT id FROM meetings WHERE workspace_id = ?").param(ws).query(UUID.class).single();
+
+        await().atMost(Duration.ofSeconds(10)).until(() -> fake.sent(token, chatId).stream()
+                .anyMatch(m -> ((String) m.get("text")).startsWith("Bắt đầu họp")));
+        long botMessage = db.sql("SELECT telegram_message_id FROM telegram_outbox WHERE workspace_id = ? AND ref->>'meetingId' = ? AND status = 'sent'")
+                .params(ws, meeting.toString()).query(Long.class).single();
+        int before = fake.sent(token, chatId).size();
+        fake.push(token, Map.of("message", Map.of("message_id", nextMessage++, "chat", Map.of("id", chatId, "type", "private"),
+                "text", "Nhớ làm cả bản mobile", "reply_to_message", Map.of("message_id", botMessage))));
+        await().atMost(Duration.ofSeconds(10)).until(() -> fake.sent(token, chatId).size() == before + 1);
+        assertThat((String) fake.sent(token, chatId).get(before).get("text")).isEqualTo("Đã ghi vào cuộc họp");
+        assertThat(db.sql("SELECT text FROM meeting_turns WHERE meeting_id = ? AND speaker_user_id IS NOT NULL").param(meeting)
+                .query(String.class).single()).isEqualTo("Nhớ làm cả bản mobile");
+        assertThat(db.sql("SELECT count(*) FROM workspace_events WHERE workspace_id = ? AND type = 'MEETING_TURN'").param(ws)
+                .query(Integer.class).single()).isEqualTo(1);
     }
 
     @Test void unlinkDropsMessagesNotYetSent() {
