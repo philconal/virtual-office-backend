@@ -110,6 +110,9 @@ def scripted(schema: str, config: dict, text: str) -> dict:
     if schema == "review":
         return {"passed": True, "issues": []}
     if schema == "alert_decision":
+        # Phần việc đã lỗi thì chờ không bao giờ xong: bỏ phần đó để yêu cầu vẫn đi tới báo cáo (tiêu chí nghiệm thu 5).
+        if "Phần việc lỗi" in text:
+            return {"action": "drop", "agent": None, "reason": "Demo: phần việc lỗi, bỏ để đi tiếp tới báo cáo."}
         return {"action": "wait", "agent": None, "reason": "Demo: chờ thêm."}
     if schema == "report":
         return {"summary": f"Demo: yêu cầu đã xong. {NOTE}", "unfinished": [],
