@@ -172,6 +172,18 @@ Bật một lần, ở **mỗi repo deploy** (`virtual-office-backend`, `virtual
 - Execution `running` quá lâu sau khi worker đã restart: đặt lại `update agent_executions set status='queued', worker_id=null, claimed_at=null where id='<id>'`.
 - Task `queued` mãi mà worker khoẻ: kiểm tra hạn mức chi phí (mục dưới) và key Anthropic của workspace.
 
+## Telegram không trả lời, tin không đi
+
+- Bot thêm ở "Kết nối" (kind `telegram`, một bot mỗi workspace). Chỉ một backend poll mỗi bot (advisory lock); log
+  không in token, `chat_id`. Tắt poller ở một instance: `TELEGRAM_POLLER_ENABLED=false`.
+- Hàng đợi tin ra:
+  ```
+  dc exec postgres psql -U postgres -d virtual_office -c "select status, count(*), max(last_error) from telegram_outbox group by status"
+  ```
+  `failed` sau 5 lần gửi hỏng, lùi dần 5 s → 320 s (~7 phút; `last_error` là mã HTTP: 401 = token bị thu hồi, 403 = owner chặn bot). Gửi lại:
+  `update telegram_outbox set status='pending', attempts=0, next_attempt_at=now() where id=<id>`.
+- Đổi token bot: xoá kết nối rồi thêm lại; owner vẫn giữ liên kết nhưng phải bấm Start với bot mới thì bot mới nhắn được.
+
 ## Vượt hạn mức chi phí
 
 Task dùng model anthropic nằm ở `queued` và web hiện banner. Owner nâng hạn mức bằng `PATCH /api/workspaces/{id} {"monthlyBudgetUsd": N}` (hoặc qua mục "Chi phí"); task tự chạy tiếp khi hạn mức đủ.

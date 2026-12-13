@@ -76,6 +76,12 @@ class PermissionsApiTest extends IntegrationTest {
         assertDenied(post("/api/connections/" + UUID.randomUUID() + "/refresh", Map.of(), member));
     }
 
+    @Test void memberCannotLinkTelegram() {
+        assertDenied(post("/api/telegram/link-code", Map.of(), member));
+        assertDenied(get("/api/telegram/link", member));
+        assertDenied(exchange(HttpMethod.DELETE, "/api/telegram/link", null, member, null));
+    }
+
     @Test void memberDecidesOnlyOwnApprovals() {
         task("assistant", login());
         UUID ownerExec = claim("w1");

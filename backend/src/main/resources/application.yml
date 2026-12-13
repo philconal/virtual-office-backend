@@ -18,6 +18,12 @@ app:
   # provider Microsoft giả để demo người thật (FR-11.11); chỉ bật ở dev
   people-fake: ${APP_PEOPLE_FAKE:false}
   kit-dir: ${KIT_DIR:/app/kit}
+  telegram:
+    # Đổi sang server giả khi chạy thử; test luôn trỏ vào server giả, không gọi Telegram thật.
+    api-base: ${TELEGRAM_API_BASE:https://api.telegram.org}
+    # Giây long polling của getUpdates.
+    poll-timeout: 30
+    poller-enabled: ${TELEGRAM_POLLER_ENABLED:true}
   pricing:
     claude-opus-5-5: { input: 4, output: 20, cache-read: 0.20 }
     claude-sonnet-5-5: { input: 2, output: 10, cache-read: 0.10 }

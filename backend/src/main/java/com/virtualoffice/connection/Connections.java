@@ -11,6 +11,7 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -39,13 +40,15 @@ public class Connections {
     private final GithubGateway github;
     private final AnthropicGateway anthropic;
     private final MicrosoftGateway microsoft;
+    private final TelegramClient telegram;
     private final JsonMapper json;
     private final boolean peopleFake;
 
     Connections(JdbcClient db, Crypto crypto, GithubGateway github, AnthropicGateway anthropic, MicrosoftGateway microsoft,
-            JsonMapper json, @Value("${app.people-fake:false}") boolean peopleFake) {
+            TelegramClient telegram, JsonMapper json, @Value("${app.people-fake:false}") boolean peopleFake) {
         this.peopleFake = peopleFake;
         this.db = db;
+        this.telegram = telegram;
         this.crypto = crypto;
         this.github = github;
         this.anthropic = anthropic;
@@ -92,6 +95,7 @@ public class Connections {
 
     public UUID create(UUID workspaceId, UUID userId, String kind, String name, String token) {
         if ("anthropic".equals(kind)) return createAnthropic(workspaceId, userId, name, token);
+        if ("telegram".equals(kind)) return createTelegram(workspaceId, userId, name, token);
         if (!"github".equals(kind)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "kind không hỗ trợ");
         String login;
         try {
@@ -121,6 +125,35 @@ public class Connections {
         }
         return db.sql("INSERT INTO connections (workspace_id, kind, name, credentials, created_by) VALUES (?, 'anthropic', ?, ?, ?) RETURNING id")
                 .params(workspaceId, name, crypto.encrypt(token), userId).query(UUID.class).single();
+    }
+
+    /** Bot Telegram của workspace (FR-9.1): kiểm token bằng getMe, lưu username để web chỉ owner tới đúng bot. */
+    private UUID createTelegram(UUID workspaceId, UUID userId, String name, String token) {
+        if (!TelegramClient.validToken(token)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Token Telegram không hợp lệ");
+        if (db.sql("SELECT EXISTS (SELECT 1 FROM connections WHERE workspace_id = ? AND kind = 'telegram')").param(workspaceId)
+                .query(Boolean.class).single()) throw telegramExists();
+        Map<?, ?> me;
+        try {
+            me = (Map<?, ?>) telegram.call(token, "getMe", Map.of());
+        } catch (HttpClientErrorException.Unauthorized | HttpClientErrorException.NotFound e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Token Telegram không hợp lệ");
+        } catch (RuntimeException e) {
+            throw badGateway(e, "Không kiểm tra được bot Telegram");
+        }
+        if (me == null || !(me.get("username") instanceof String username)) throw badGateway(null, "Không kiểm tra được bot Telegram");
+        try {
+            return db.sql("""
+                    INSERT INTO connections (workspace_id, kind, name, credentials, meta, created_by)
+                    VALUES (?, 'telegram', ?, ?, CAST(? AS jsonb), ?) RETURNING id""")
+                    .params(workspaceId, name, crypto.encrypt(token), json.writeValueAsString(Map.of("username", username)), userId)
+                    .query(UUID.class).single();
+        } catch (DuplicateKeyException e) {
+            throw telegramExists();
+        }
+    }
+
+    private static ResponseStatusException telegramExists() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "Workspace đã có bot Telegram");
     }
 
     public Optional<Secret> anthropicKey(UUID workspaceId) {
