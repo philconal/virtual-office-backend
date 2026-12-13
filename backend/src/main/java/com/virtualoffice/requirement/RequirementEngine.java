@@ -59,6 +59,8 @@ public class RequirementEngine {
             "clarify", Map.of("questions", List.class, "ready", Boolean.class),
             // architecture được phép null (plan không kỹ thuật) nên không kiểm kiểu ở đây, chỉ worker kiểm (thiết kế 11.1).
             "plan", Map.of("summary", String.class, "details", String.class, "branches", List.class, "tasks", List.class),
+            "split", Map.of("parts", List.class),
+            "review", Map.of("passed", Boolean.class, "issues", List.class),
             "meeting_turn", Map.of("text", String.class),
             "meeting_close", Map.of("summary", String.class, "decisions", List.class, "needMoreRounds", Boolean.class));
 
@@ -191,6 +193,8 @@ public class RequirementEngine {
             case "clarify" -> coordinate(r, "clarify", conversation(r.id()));
             case "plan" -> coordinate(r, "plan", planContext(r));
             case "approval" -> submitPlan(r);
+            case "assign" -> assign(r);
+            case "review" -> review(r);
             case "meeting" -> startMeeting(r);
             default -> block(r, "Loại bước \"" + r.step().type() + "\" chưa chạy được trên phiên bản này");
         }
@@ -202,6 +206,8 @@ public class RequirementEngine {
             case "noop" -> advance(r);
             case "clarify" -> clarified(r, output);
             case "plan" -> planned(r, output);
+            case "assign" -> split(r, output, "working");
+            case "review" -> split(r, output, "reworking");
             case "meeting" -> applyMeeting(r, output);
             default -> block(r, "Loại bước \"" + r.step().type() + "\" chưa chạy được trên phiên bản này");
         }
@@ -444,6 +450,206 @@ public class RequirementEngine {
                 "status", "waiting_owner", "stepIndex", r.stepIndex(), "kind", "approval"));
     }
 
+    // ---- Chia việc, làm việc, review (FR-7.1–7.4) ----
+
+    /** Số vòng review không đạt tối đa trước khi dừng chờ người quyết (tránh leader và reviewer vòng mãi, NFR-6). */
+    static final int MAX_REVIEW_ROUNDS = 3;
+
+    /**
+     * Bước {@code assign}: chưa có phần việc thì leader chia (task {@code split}); đã chia ({@code phase=working}) thì mỗi lần
+     * một phần xong chỉ cần đồng bộ trạng thái phần và xem đã xong hết chưa. Không giữ gì trong bộ nhớ (NFR-1).
+     */
+    private void assign(Current r) {
+        if (!"working".equals(r.state().get("phase"))) {
+            coordinate(r, "split", splitContext(r, null));
+            return;
+        }
+        var parts = syncParts(r);
+        if (parts.running() > 0) return;
+        // Phần lỗi/bị huỷ: không tự giao lại (D5); tracker (VIRT-69) báo leader quyết.
+        if (!parts.broken().isEmpty()) {
+            block(r, "Phần việc chưa xong: " + String.join(", ", parts.broken()));
+            return;
+        }
+        advance(r);
+    }
+
+    /**
+     * Bước {@code review}: mỗi người có vai trò trong {@code roles} (rỗng = leader) review song song (FR-7.3). Có lỗi thì leader
+     * quyết qua task {@code split} kèm danh sách lỗi: trả phần việc là làm lại phần đó rồi review lại, rỗng là chấp nhận.
+     */
+    private void review(Current r) {
+        Object phase = r.state().get("phase");
+        if ("reworking".equals(phase)) {
+            var parts = syncParts(r);
+            if (parts.running() > 0) return;
+            if (!parts.broken().isEmpty()) {
+                block(r, "Phần việc làm lại chưa xong: " + String.join(", ", parts.broken()));
+                return;
+            }
+            phase = null;
+        }
+        int round = r.state().get("reviewRound") instanceof Number n ? n.intValue() : 0;
+        if (!"reviewing".equals(phase)) {
+            startReview(r, round + 1);
+            return;
+        }
+        var tasks = db.sql("SELECT status, result, error FROM tasks WHERE id IN (:ids)")
+                .param("ids", ((List<?>) r.state().get("tasks")).stream().map(x -> UUID.fromString(x.toString())).toList()).query().listOfRows();
+        if (tasks.stream().anyMatch(t -> !List.of("completed", "failed", "cancelled").contains((String) t.get("status")))) return;
+        var issues = new ArrayList<String>();
+        boolean passed = true;
+        for (var t : tasks) {
+            if (!"completed".equals(t.get("status"))) {
+                block(r, "Task review bị lỗi hoặc bị huỷ: " + t.get("error"));
+                return;
+            }
+            Map<String, Object> out;
+            try {
+                out = parseOutput((String) t.get("result"), "review");
+            } catch (IllegalArgumentException ex) {
+                block(r, "Kết quả review không đúng schema review: " + ex.getMessage());
+                return;
+            }
+            passed &= Boolean.TRUE.equals(out.get("passed"));
+            ((List<?>) out.get("issues")).forEach(i -> issues.add(String.valueOf(i)));
+        }
+        if (passed) {
+            advance(r);
+            return;
+        }
+        message(r.id(), "out", null, r.leader(), "note", "Review vòng " + round + " chưa đạt:\n" + numbered(issues), null);
+        if (round >= MAX_REVIEW_ROUNDS) {
+            block(r, "Review chưa đạt sau " + round + " vòng");
+            return;
+        }
+        coordinate(r, "split", splitContext(r, issues));
+    }
+
+    private void startReview(Current r, int round) {
+        Set<String> roles = new HashSet<>();
+        if (r.step().options() != null && r.step().options().get("roles") instanceof List<?> wanted)
+            wanted.forEach(x -> roles.add(x.toString().strip().toLowerCase(Locale.ROOT)));
+        var reviewers = roles.isEmpty() ? List.of(r.leader()) : teams.roster(r.teamId()).stream()
+                .filter(m -> roles.contains(m.role().strip().toLowerCase(Locale.ROOT))).map(Teams.RosterEntry::slug).toList();
+        if (reviewers.isEmpty()) {
+            block(r, "Không còn thành viên nào có vai trò " + roles + " để review");
+            return;
+        }
+        String input = "Yêu cầu: " + r.title() + "\n\n" + r.body() + "\n\n" + planText(r) + "\n\nKết quả các phần việc:\n" + partResults(r)
+                + "\n\nReview kết quả so với plan. Trả kết quả là một object JSON theo schema \"review\".";
+        var ids = new ArrayList<String>();
+        for (String slug : reviewers)
+            ids.add(tasks.createForRequirement(r.workspaceId(), r.id(), slug, input, Map.of("outputSchema", "review")).toString());
+        update(r, "step_state = CAST(:s AS jsonb)", Map.of("s", json.writeValueAsString(Map.of("phase", "reviewing", "reviewRound", round,
+                "tasks", ids))), List.of(entry(r, "review_started", Map.of("round", round, "reviewers", reviewers))));
+    }
+
+    /**
+     * Kết quả task {@code split} của leader: tạo phần việc + task song song (FR-7.1, FR-7.2). Ở bước review, danh sách rỗng
+     * nghĩa là leader chấp nhận kết quả dù review có lỗi.
+     */
+    @SuppressWarnings("unchecked")
+    private void split(Current r, Map<String, Object> out, String phase) {
+        var parts = (List<Object>) out.get("parts");
+        if (parts.isEmpty()) {
+            if (phase.equals("reworking")) {
+                message(r.id(), "out", null, r.leader(), "note", "Leader chấp nhận kết quả hiện tại sau review", null);
+                advance(r);
+            } else {
+                block(r, "Leader không chia phần việc nào");
+            }
+            return;
+        }
+        var roster = teams.roster(r.teamId());
+        int defaultHours = r.step().type().equals("assign") ? WorkflowSteps.intOption(r.step(), "deadlineHours") : 24;
+        // Kiểm hết trước khi tạo: một phần sai thì không giao nửa chừng.
+        var resolved = new ArrayList<Object[]>();
+        var load = new HashMap<String, Integer>();
+        for (Object o : parts) {
+            if (!(o instanceof Map<?, ?> p) || !(p.get("title") instanceof String title) || title.isBlank()) {
+                block(r, "Phần việc thiếu tiêu đề");
+                return;
+            }
+            String agent = p.get("agent") instanceof String a && !a.isBlank() ? a.strip() : null;
+            String role = p.get("role") instanceof String x && !x.isBlank() ? x.strip() : null;
+            String slug = null;
+            if (agent != null && (agent.equals(r.leader()) || roster.stream().anyMatch(m -> m.slug().equals(agent)))) slug = agent;
+            else if (role != null)
+                // Cùng vai trò nhiều người: người đang nhận ít phần nhất của yêu cầu này, để phần việc chạy song song.
+                slug = roster.stream().filter(m -> m.role().strip().equalsIgnoreCase(role))
+                        .min(java.util.Comparator.comparingInt(m -> load.getOrDefault(m.slug(), 0))).map(Teams.RosterEntry::slug).orElse(null);
+            if (slug == null) {
+                block(r, "Phần \"" + title + "\": không có người nhận " + (agent != null ? agent : role != null ? "vai trò " + role : "(thiếu agent/role)")
+                        + " trong nhóm");
+                return;
+            }
+            load.merge(slug, 1, Integer::sum);
+            int hours = p.get("dueInHours") instanceof Number n ? Math.max(WorkflowSteps.HOURS_MIN, Math.min(WorkflowSteps.HOURS_MAX, n.intValue())) : defaultHours;
+            resolved.add(new Object[] {title.strip(), p.get("details") instanceof String d ? d : "", slug, hours});
+        }
+        String plan = planText(r);
+        for (var p : resolved) {
+            String input = "Yêu cầu: " + r.title() + "\n\n" + r.body() + "\n\n" + plan + "\n\nPhần việc của bạn: " + p[0] + "\n" + p[1]
+                    + "\nHạn: " + p[3] + " giờ. Làm phần này và trả lời bằng lời: đã làm gì, kết quả ra sao.";
+            UUID task = tasks.createForRequirement(r.workspaceId(), r.id(), (String) p[2], input, Map.of());
+            var part = db.sql("""
+                    INSERT INTO requirement_parts (requirement_id, title, details, agent_id, task_id, due_at, status)
+                    SELECT ?, ?, ?, a.id, ?, now() + make_interval(hours => ?), 'running' FROM agents a WHERE a.workspace_id = ? AND a.slug = ?
+                    RETURNING id, due_at""").params(r.id(), p[0], p[1], task, p[3], r.workspaceId(), p[2]).query().singleRow();
+            queue.publishWorkspace(r.workspaceId(), "PART_ASSIGNED", (String) p[2], Map.of("requirementId", r.id().toString(),
+                    "partId", part.get("id").toString(), "title", p[0], "agent", p[2], "dueAt", part.get("due_at").toString()));
+        }
+        var state = new HashMap<String, Object>(r.state());
+        state.remove("taskId");
+        state.put("phase", phase);
+        update(r, "step_state = CAST(:s AS jsonb)", Map.of("s", json.writeValueAsString(state)),
+                List.of(entry(r, "parts_assigned", Map.of("count", resolved.size()))));
+    }
+
+    private record PartSummary(int running, List<String> broken) { }
+
+    /** Chép trạng thái task vào phần việc đã xong (một lần, có điều kiện) và phát PART_FINISHED; đếm phần còn chạy / hỏng. */
+    private PartSummary syncParts(Current r) {
+        var finished = db.sql("""
+                UPDATE requirement_parts p SET status = CASE t.status WHEN 'completed' THEN 'done' ELSE t.status END,
+                  result = coalesce(t.result, t.error), finished_at = now()
+                FROM tasks t WHERE t.id = p.task_id AND p.requirement_id = ? AND p.status = 'running' AND t.finished_at IS NOT NULL
+                RETURNING p.id, p.title, p.status, (SELECT slug FROM agents WHERE id = p.agent_id) AS agent""").param(r.id()).query().listOfRows();
+        for (var f : finished)
+            queue.publishWorkspace(r.workspaceId(), "PART_FINISHED", (String) f.get("agent"), Map.of("requirementId", r.id().toString(),
+                    "partId", f.get("id").toString(), "title", f.get("title"), "status", f.get("status")));
+        int running = db.sql("SELECT count(*) FROM requirement_parts WHERE requirement_id = ? AND status = 'running'").param(r.id())
+                .query(Integer.class).single();
+        // Chỉ phần của lần chia gần nhất mới quyết định bước đi tiếp: phần hỏng cũ đã được làm lại thì không chặn nữa.
+        var broken = db.sql("""
+                SELECT title FROM requirement_parts WHERE requirement_id = ? AND status IN ('failed', 'cancelled')
+                  AND created_at >= (SELECT max(created_at) FROM requirement_parts WHERE requirement_id = ?) ORDER BY title""")
+                .params(r.id(), r.id()).query(String.class).list();
+        return new PartSummary(running, broken);
+    }
+
+    private String planText(Current r) {
+        return db.sql("SELECT 'Plan đã duyệt:\n' || (plan->>'summary') || E'\n' || coalesce(plan->>'details', '') FROM requirements WHERE id = ? AND plan IS NOT NULL")
+                .param(r.id()).query(String.class).optional().orElse("Chưa có plan.");
+    }
+
+    private String partResults(Current r) {
+        var lines = db.sql("""
+                SELECT '- ' || p.title || ' (' || coalesce(a.slug, '?') || ', ' || p.status || '): ' || coalesce(p.result, '')
+                FROM requirement_parts p LEFT JOIN agents a ON a.id = p.agent_id WHERE p.requirement_id = ? ORDER BY p.created_at, p.title""")
+                .param(r.id()).query(String.class).list();
+        return lines.isEmpty() ? "(chưa có phần việc nào)" : String.join("\n", lines);
+    }
+
+    private String splitContext(Current r, List<String> issues) {
+        var roster = new StringBuilder("\n\n" + planText(r) + "\n\nNgười trong nhóm (agent: vai trò):\n- " + r.leader() + ": leader");
+        for (var m : teams.roster(r.teamId())) roster.append("\n- ").append(m.slug()).append(": ").append(m.role());
+        if (issues == null) return roster + "\n\nChia plan thành phần việc, mỗi phần giao một người (agent hoặc role).";
+        return roster + "\n\nKết quả hiện tại:\n" + partResults(r) + "\n\nReview chưa đạt:\n" + numbered(issues)
+                + "\n\nQuyết định: trả các phần cần làm lại (mỗi phần giao một người), hoặc parts rỗng để chấp nhận kết quả hiện tại.";
+    }
+
     /** Quyết định của owner về plan. approve/reject/comment khi đang chờ duyệt; restart/revise/cancel sau khi quá số lần từ chối. */
     public enum Decision { APPROVE, REJECT, COMMENT, RESTART, REVISE, CANCEL }
 
@@ -567,6 +773,8 @@ public class RequirementEngine {
                 .param(requirementId).query(UUID.class).list())
             queue.cancel(workspaceId, task);
         meetings.cancelFor(workspaceId, requirementId);
+        db.sql("UPDATE requirement_parts SET status = 'cancelled', finished_at = now() WHERE requirement_id = ? AND status = 'running'")
+                .param(requirementId).update();
         var entry = entry(r, "cancelled", Map.of("byUserId", userId));
         db.sql("""
                 UPDATE requirements SET status = 'cancelled', finished_at = now(), updated_at = now(), history = history || CAST(? AS jsonb)

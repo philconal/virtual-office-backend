@@ -65,6 +65,11 @@ class RequirementController {
         }
     }
 
+    @GetMapping("/api/requirements/{id}/parts")
+    List<Requirements.Part> parts(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return requirements.parts(CurrentUser.from(jwt, workspaces).workspaceId(), id);
+    }
+
     @GetMapping("/api/requirements/{id}/messages")
     List<Requirements.Message> messages(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         return requirements.messages(CurrentUser.from(jwt, workspaces).workspaceId(), id);
