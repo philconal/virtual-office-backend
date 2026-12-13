@@ -34,6 +34,9 @@ public class MorningReport {
      * Tới giờ và chưa gửi cho ngày địa phương hôm nay. So {@code <} chứ không {@code <>}: đổi sang múi giờ chậm hơn thì ngày
      * địa phương lùi lại, không được gửi lần hai cho cùng buổi sáng.
      */
+    private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm");
+    private static final Map<String, String> AVAILABILITY = Map.of("available", "sẵn sàng", "busy", "bận", "in_meeting", "đang họp",
+            "dnd", "không làm phiền", "away", "vắng", "offline", "ngoại tuyến", "out_of_office", "nghỉ phép", "unknown", "không rõ");
     private static final String DUE = """
             (w.last_report_date IS NULL OR w.last_report_date < CAST(CAST(:now AS timestamptz) AT TIME ZONE w.report_time_zone AS date))
             AND extract(hour FROM CAST(:now AS timestamptz) AT TIME ZONE w.report_time_zone) >= w.report_hour""";
@@ -91,6 +94,10 @@ public class MorningReport {
         return true;
     }
 
+    private java.time.ZoneId zone(UUID ws) {
+        return java.time.ZoneId.of(db.sql("SELECT report_time_zone FROM workspaces WHERE id = ?").param(ws).query(String.class).single());
+    }
+
     private String text(UUID ws, LocalDate day) {
         var b = new StringBuilder("Báo cáo sáng " + DAY.format(day));
         int open = 0;
@@ -109,6 +116,11 @@ public class MorningReport {
                 }
                 if (!r.alerts().isEmpty()) b.append("\n  Cảnh báo: ").append(String.join("; ", r.alerts()));
             }
+            // Người thật của nhóm (FR-11.8): chỉ trạng thái và giờ, theo múi giờ báo cáo của workspace.
+            var people = t.people().stream().map(p -> p.name() + " " + AVAILABILITY.getOrDefault(p.availability(), p.availability())
+                    + (p.busyUntil() == null || p.availability().equals("available") ? ""
+                            : " tới " + HOUR.format(p.busyUntil().atZoneSameInstant(zone(ws))))).toList();
+            if (!people.isEmpty()) b.append("\n  Người thật: ").append(String.join("; ", people));
         }
         return open == 0 ? "Báo cáo sáng " + DAY.format(day) + ": không có việc đang chạy." : b.toString();
     }

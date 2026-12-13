@@ -200,9 +200,19 @@ class ReportApiTest extends IntegrationTest {
         complete(liveTask(id, "rlead", "plan"), """
                 {"summary": "Plan ví", "details": "Chi tiết", "architecture": null, "branches": [], "tasks": []}""");
         assertThat(JsonPath.<String>read(detail(id), "$.status")).isEqualTo("waiting_owner");
+        // Người thật của nhóm (FR-11.8): giờ theo múi giờ báo cáo (mặc định Asia/Ho_Chi_Minh, UTC+7).
+        UUID conn = db.sql("INSERT INTO connections (workspace_id, kind, name, credentials) VALUES (?, 'microsoft', 'M365', '\\x00') RETURNING id")
+                .param(ws).query(UUID.class).single();
+        db.sql("""
+                INSERT INTO person_links (agent_id, workspace_id, connection_id, aad_object_id, email, display_name, consent, consent_token_hash, consent_expires_at)
+                SELECT id, workspace_id, ?, 'oid-rdev', 'rdev@x.com', 'Lan', 'accepted', 'h-rdev', now() + interval '1 day' FROM agents WHERE workspace_id = ? AND slug = 'rdev'""")
+                .params(conn, ws).update();
+        db.sql("INSERT INTO person_status (agent_id, availability, busy_until) SELECT id, 'in_meeting', '2026-12-13T10:00:00Z' FROM agents WHERE workspace_id = ? AND slug = 'rdev'")
+                .param(ws).update();
         morning.scan(NOON);
         assertThat(outbox("morning_report")).singleElement().satisfies(t -> assertThat(t).contains("Nhóm Core (leader rlead):",
-                "- \"Ví\": bước 2/3 Bước a (chờ owner)", "Chờ owner: duyệt plan — https://office.test/#/requirements/" + id));
+                "- \"Ví\": bước 2/3 Bước a (chờ owner)", "Chờ owner: duyệt plan — https://office.test/#/requirements/" + id,
+                "Người thật: Lan đang họp tới 17:00"));
     }
 
     @Test void onlyTheOwnerReadsAndChangesTheReportTime() {
