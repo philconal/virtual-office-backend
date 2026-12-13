@@ -184,6 +184,15 @@ Bật một lần, ở **mỗi repo deploy** (`virtual-office-backend`, `virtual
   `update telegram_outbox set status='pending', attempts=0, next_attempt_at=now() where id=<id>`.
 - Đổi token bot: xoá kết nối rồi thêm lại; owner vẫn giữ liên kết nhưng phải bấm Start với bot mới thì bot mới nhắn được.
 
+## Cuộc họp kẹt
+
+- Mỗi lượt họp là một task thường của agent: lượt "đứng" thường là agent đó đang bận task khác (một task/agent) hoặc worker treo (mục trên).
+- Xem cuộc họp đang chạy và lượt đang chờ:
+  ```
+  dc exec postgres psql -U postgres -d virtual_office -c "select m.id, m.status, m.round, m.rounds_max, r.status as req, r.step_state->>'kind' as kind, r.step_state->>'taskId' as task from meetings m join requirements r on r.id = m.requirement_id where m.status in ('running','closing')"
+  ```
+- Yêu cầu `blocked` giữa cuộc họp (lý do ở `history`: thành viên bị lưu trữ, task lượt họp lỗi/huỷ, chạm trần số người × `roundsMax`): không có thử lại tự động; owner huỷ yêu cầu, cuộc họp chuyển `cancelled`.
+
 ## Vượt hạn mức chi phí
 
 Task dùng model anthropic nằm ở `queued` và web hiện banner. Owner nâng hạn mức bằng `PATCH /api/workspaces/{id} {"monthlyBudgetUsd": N}` (hoặc qua mục "Chi phí"); task tự chạy tiếp khi hạn mức đủ.

@@ -1,15 +1,22 @@
 package com.virtualoffice.requirement;
 
+import com.virtualoffice.agent.Agents;
 import com.virtualoffice.execution.ExecutionQueue;
+import com.virtualoffice.meeting.Meetings;
 import com.virtualoffice.task.Tasks;
+import com.virtualoffice.team.Teams;
 import com.virtualoffice.telegram.Telegram;
 import com.virtualoffice.workflow.WorkflowSteps;
 import com.virtualoffice.workflow.WorkflowSteps.Step;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -48,7 +55,9 @@ public class RequirementEngine {
     static final Map<String, Map<String, Class<?>>> OUTPUT_SCHEMAS = Map.of(
             // Bước giả chỉ để chạy thử bộ máy; WorkflowSteps không nhận "noop" nên API không tạo được quy trình có nó.
             "noop", Map.of("ok", Boolean.class),
-            "clarify", Map.of("questions", List.class, "ready", Boolean.class));
+            "clarify", Map.of("questions", List.class, "ready", Boolean.class),
+            "meeting_turn", Map.of("text", String.class),
+            "meeting_close", Map.of("summary", String.class, "decisions", List.class, "needMoreRounds", Boolean.class));
 
     /** Kết quả {@link #answer}: không ném lỗi, vì handler Telegram gọi trong transaction của update (lỗi = mất cả tin trả lời). */
     public enum Answer { OK, NOT_WAITING, NOT_FOUND }
@@ -57,9 +66,12 @@ public class RequirementEngine {
     private static final TypeReference<List<Step>> STEPS = new TypeReference<>() { };
     private static final Logger log = LoggerFactory.getLogger(RequirementEngine.class);
 
-    /** {@code round}: số lần bước làm rõ hiện tại đã hỏi owner (step_state.round). */
-    private record Current(UUID id, UUID workspaceId, String status, String title, String body, int stepIndex, List<Step> steps,
-            UUID taskId, String leader, boolean leaderActive, int round) {
+    /**
+     * {@code kind}: loại task điều phối đang chờ khi một bước có nhiều loại (họp: "turn" hoặc "close"); {@code round}: số lần
+     * bước làm rõ hiện tại đã hỏi owner (step_state.round).
+     */
+    private record Current(UUID id, UUID workspaceId, UUID teamId, String status, String title, String body, int stepIndex,
+            List<Step> steps, UUID taskId, String kind, String leader, boolean leaderActive, int round) {
         Step step() {
             return steps.get(stepIndex);
         }
@@ -69,14 +81,21 @@ public class RequirementEngine {
     private final JsonMapper json;
     private final Tasks tasks;
     private final ExecutionQueue queue;
+    private final Teams teams;
+    private final Agents agents;
+    private final Meetings meetings;
     private final Telegram telegram;
     private final TransactionTemplate tx;
 
-    RequirementEngine(JdbcClient db, JsonMapper json, Tasks tasks, ExecutionQueue queue, Telegram telegram, PlatformTransactionManager tm) {
+    RequirementEngine(JdbcClient db, JsonMapper json, Tasks tasks, ExecutionQueue queue, Teams teams, Agents agents,
+            Meetings meetings, Telegram telegram, PlatformTransactionManager tm) {
         this.db = db;
         this.json = json;
         this.tasks = tasks;
         this.queue = queue;
+        this.teams = teams;
+        this.agents = agents;
+        this.meetings = meetings;
         this.telegram = telegram;
         this.tx = new TransactionTemplate(tm);
         // Người nghe sự kiện chạy sau commit của transaction ghi kết quả: phải mở transaction mới, không dùng lại cái đã xong.
@@ -114,17 +133,17 @@ public class RequirementEngine {
     /** Đọc và khoá dòng yêu cầu tới hết transaction; mọi chuyển trạng thái bắt đầu ở đây. */
     private java.util.Optional<Current> lock(UUID requirementId, UUID workspaceId) {
         return db.sql("""
-                SELECT r.id, r.workspace_id, r.status, r.title, r.body, r.step_index, r.step_state->>'taskId' AS task_id,
-                  CAST(v.steps AS text) AS steps, l.slug AS leader, l.archived_at IS NULL AS leader_active,
+                SELECT r.id, r.workspace_id, r.team_id, r.status, r.title, r.body, r.step_index, r.step_state->>'taskId' AS task_id,
+                  r.step_state->>'kind' AS kind, CAST(v.steps AS text) AS steps, l.slug AS leader, l.archived_at IS NULL AS leader_active,
                   coalesce((r.step_state->>'round')::int, 0) AS round
                 FROM requirements r JOIN workflow_versions v ON v.id = r.workflow_version_id
                 JOIN teams t ON t.id = r.team_id JOIN agents l ON l.id = t.leader_agent_id
                 WHERE r.id = :id AND (CAST(:w AS uuid) IS NULL OR r.workspace_id = :w) FOR UPDATE OF r""")
                 .param("id", requirementId).param("w", workspaceId)
                 .query((rs, n) -> new Current(rs.getObject("id", UUID.class), rs.getObject("workspace_id", UUID.class),
-                        rs.getString("status"), rs.getString("title"), rs.getString("body"), rs.getInt("step_index"),
-                        json.readValue(rs.getString("steps"), STEPS),
-                        rs.getString("task_id") == null ? null : UUID.fromString(rs.getString("task_id")),
+                        rs.getObject("team_id", UUID.class), rs.getString("status"), rs.getString("title"), rs.getString("body"),
+                        rs.getInt("step_index"), json.readValue(rs.getString("steps"), STEPS),
+                        rs.getString("task_id") == null ? null : UUID.fromString(rs.getString("task_id")), rs.getString("kind"),
                         rs.getString("leader"), rs.getBoolean("leader_active"), rs.getInt("round")))
                 .optional();
     }
@@ -162,6 +181,7 @@ public class RequirementEngine {
         switch (r.step().type()) {
             case "noop" -> coordinate(r, "noop", "");
             case "clarify" -> coordinate(r, "clarify", conversation(r.id()));
+            case "meeting" -> startMeeting(r);
             default -> block(r, "Loại bước \"" + r.step().type() + "\" chưa chạy được trên phiên bản này");
         }
     }
@@ -171,8 +191,115 @@ public class RequirementEngine {
         switch (r.step().type()) {
             case "noop" -> advance(r);
             case "clarify" -> clarified(r, output);
+            case "meeting" -> applyMeeting(r, output);
             default -> block(r, "Loại bước \"" + r.step().type() + "\" chưa chạy được trên phiên bản này");
         }
+    }
+
+    // ---- Họp (thiết kế D4, mục 5; FR-5.1–5.3, FR-5.7, NFR-6) ----
+
+    /** Người dự: leader rồi thành viên theo thứ tự danh bạ, lọc theo {@code roles} (rỗng = cả nhóm); danh bạ đã bỏ agent lưu trữ. */
+    private void startMeeting(Current r) {
+        if (!r.leaderActive()) {
+            block(r, "Leader của nhóm đã bị lưu trữ");
+            return;
+        }
+        Step s = r.step();
+        Set<String> roles = new HashSet<>();
+        if (s.options() != null && s.options().get("roles") instanceof List<?> wanted)
+            wanted.forEach(x -> roles.add(x.toString().strip().toLowerCase(Locale.ROOT)));
+        var participants = new ArrayList<>(List.of(r.leader()));
+        for (var m : teams.roster(r.teamId()))
+            if ((roles.isEmpty() || roles.contains(m.role().strip().toLowerCase(Locale.ROOT))) && !participants.contains(m.slug()))
+                participants.add(m.slug());
+        String hint = s.options() == null ? null : (String) s.options().get("agendaHint");
+        String agenda = hint != null && !hint.isBlank() ? hint.strip() : "Bàn cách thực hiện yêu cầu \"" + r.title() + "\"";
+        var m = meetings.create(r.workspaceId(), r.id(), r.teamId(), r.stepIndex(), agenda, participants,
+                WorkflowSteps.intOption(s, "roundsDefault"), WorkflowSteps.intOption(s, "roundsMax"));
+        telegram.sendToOwners(r.workspaceId(), "Bắt đầu họp: " + agenda + " — reply vào tin này để nói trong cuộc họp", null,
+                Map.of("meetingId", m.id().toString()));
+        nextTurn(r, m);
+    }
+
+    private void applyMeeting(Current r, Map<String, Object> output) {
+        // Khoá dòng họp trước khi đọc biên bản: lời owner đang ghi dở phải commit xong thì lượt kế mới dựng đầu vào.
+        var m = meetings.lockForStep(r.id(), r.stepIndex()).orElse(null);
+        if (m == null) {
+            block(r, "Không tìm thấy cuộc họp của bước này");
+            return;
+        }
+        if ("close".equals(r.kind())) {
+            if (Boolean.TRUE.equals(output.get("needMoreRounds")) && m.round() < m.roundsMax()) {
+                meetings.nextRound(m.id());
+                nextTurn(r, meetings.lockForStep(r.id(), r.stepIndex()).orElseThrow());
+                return;
+            }
+            meetings.end(r.workspaceId(), m, (String) output.get("summary"),
+                    ((List<?>) output.get("decisions")).stream().map(String::valueOf).toList());
+            advance(r);
+            return;
+        }
+        meetings.agentTurn(r.workspaceId(), m, r.taskId(), (String) output.get("text"));
+        nextTurn(r, meetings.lockForStep(r.id(), r.stepIndex()).orElseThrow());
+    }
+
+    /** Lượt kế, suy ra từ biên bản (không giữ con trỏ riêng): còn người chưa nói trong vòng thì tới họ, hết vòng thì sang vòng hoặc đóng họp. */
+    private void nextTurn(Current r, Meetings.Meeting m) {
+        int spoken = m.spokenThisRound();
+        if (spoken < m.participants().size()) {
+            turn(r, m, m.participants().get(spoken));
+        } else if (m.round() >= m.roundsDefault()) {
+            closeMeeting(r, m);
+        } else {
+            meetings.nextRound(m.id());
+            nextTurn(r, meetings.lockForStep(r.id(), r.stepIndex()).orElseThrow());
+        }
+    }
+
+    private void turn(Current r, Meetings.Meeting m, String slug) {
+        // NFR-6: trần cứng, không tin vào việc đếm vòng ở trên luôn đúng.
+        if (m.agentTurns() >= m.participants().size() * m.roundsMax()) {
+            block(r, "Cuộc họp đã đủ trần " + m.participants().size() * m.roundsMax() + " lượt (số người × roundsMax)");
+            return;
+        }
+        if (agents.find(r.workspaceId(), slug).isEmpty()) {
+            block(r, "Thành viên " + slug + " của cuộc họp đã bị lưu trữ");
+            return;
+        }
+        String input = meetingInput(r, m) + "\n\nĐến lượt bạn: nói theo vai trò của bạn, tối đa ~150 từ. "
+                + "Trả kết quả là một object JSON theo schema \"meeting_turn\".";
+        meetingTask(r, m, slug, input, "turn", "meeting_turn");
+    }
+
+    private void closeMeeting(Current r, Meetings.Meeting m) {
+        if (!r.leaderActive()) {
+            block(r, "Leader của nhóm đã bị lưu trữ");
+            return;
+        }
+        var input = new StringBuilder(meetingInput(r, m)).append("\n\nBạn là leader: kết thúc vòng họp này bằng tóm tắt và danh sách quyết định. ")
+                .append(m.round() < m.roundsMax()
+                        ? "needMoreRounds=true nếu còn vấn đề quan trọng chưa thống nhất (còn được thêm tối đa " + (m.roundsMax() - m.round()) + " vòng)."
+                        : "Đã tới số vòng tối đa: cuộc họp kết thúc sau lượt này, needMoreRounds không còn tác dụng.");
+        // FR-5.7: chỉ quy trình dùng plan kỹ thuật mới đòi kiến trúc/nhánh/task, quy trình lĩnh vực khác không bị ép (NFR-10).
+        if (r.steps().stream().anyMatch(st -> st.type().equals("plan") && st.options() != null
+                && "software".equals(st.options().get("template"))))
+            input.append(" Các quyết định phải gồm kiến trúc, các nhánh code và danh sách task.");
+        input.append(" Trả kết quả là một object JSON theo schema \"meeting_close\".");
+        meetings.closing(m.id());
+        meetingTask(r, m, r.leader(), input.toString(), "close", "meeting_close");
+    }
+
+    private String meetingInput(Current r, Meetings.Meeting m) {
+        return "Cuộc họp nhóm về yêu cầu \"" + r.title() + "\".\nAgenda: " + m.agenda() + "\nVòng " + m.round() + "/" + m.roundsDefault()
+                + " (tối đa " + m.roundsMax() + "). Thứ tự nói: " + String.join(", ", m.participants()) + ".\n\n"
+                + Meetings.transcript(m.turns());
+    }
+
+    private void meetingTask(Current r, Meetings.Meeting m, String slug, String input, String kind, String schema) {
+        UUID taskId = tasks.createForRequirement(r.workspaceId(), r.id(), slug, input, Map.of("outputSchema", schema));
+        update(r, "step_state = jsonb_build_object('taskId', CAST(:task AS text), 'kind', CAST(:kind AS text))",
+                Map.of("task", taskId, "kind", kind),
+                r.taskId() == null ? List.of(entry(r, "step_started", Map.of("taskId", taskId, "meetingId", m.id()))) : List.of());
     }
 
     /**
@@ -262,7 +389,7 @@ public class RequirementEngine {
     }
 
     /**
-     * Huỷ yêu cầu (FR-3.3) và mọi task chưa xong của nó qua đường huỷ sẵn có (kéo theo task con được delegate). Khoá execution
+     * Huỷ yêu cầu (FR-3.3), cuộc họp đang diễn ra và mọi task chưa xong của nó qua đường huỷ sẵn có (kéo theo task con được delegate). Khoá execution
      * trước khi huỷ nên task không kịp xong chen giữa; task đang chạy thì chỉ được đánh dấu, worker dừng rồi báo huỷ, lúc đó
      * drive thấy yêu cầu đã huỷ và không làm gì.
      */
@@ -277,6 +404,7 @@ public class RequirementEngine {
                 WHERE t.requirement_id = ? AND e.status IN ('queued', 'running', 'waiting_approval') FOR UPDATE OF e""")
                 .param(requirementId).query(UUID.class).list())
             queue.cancel(workspaceId, task);
+        meetings.cancelFor(workspaceId, requirementId);
         var entry = entry(r, "cancelled", Map.of("byUserId", userId));
         db.sql("""
                 UPDATE requirements SET status = 'cancelled', finished_at = now(), updated_at = now(), history = history || CAST(? AS jsonb)

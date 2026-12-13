@@ -40,7 +40,7 @@ chỉ để đọc, không phải tên file.
 - `tasks.requirement_id` (nullable) và `agent_executions.config_snapshot.outputSchema`.
 
 **Họp**
-- `meetings(id, requirement_id, team_id, agenda, rounds_default, rounds_max, round, status {running, closing, ended, cancelled}, started_at, ended_at)`.
+- `meetings(id, requirement_id, workspace_id, team_id, step_index, agenda, participants jsonb, rounds_default, rounds_max, round, status {running, closing, ended, cancelled}, summary, decisions jsonb, started_at, ended_at, UNIQUE(requirement_id, step_index))`.
 - `meeting_turns(id, meeting_id, round, seq, speaker_agent_id, speaker_user_id, text, task_id, created_at)`.
 
 **Telegram, báo cáo, tracker**
@@ -83,6 +83,9 @@ Kiểm tra khi lưu: loại bước nằm trong menu, `meeting`/`assign` có nh�
   của cuộc họp. Lời owner thành một `meeting_turns` (speaker_user_id) ngay lập tức; lượt kế tiếp thấy nó.
 - Hết `roundsDefault`: task leader `meeting_close` trả `{summary, decisions, needMoreRounds}`; được thêm vòng tới `roundsMax`.
   Kết thúc phát `MEETING_ENDED {summary}`.
+- Bản đã làm (VIRT-64): lượt kế suy ra từ biên bản (số lượt agent của vòng hiện tại), không giữ con trỏ riêng. Lúc leader
+  đang đóng họp (`closing`) owner không nói chen được (409), vòng mới mở lại thì nói tiếp. Huỷ yêu cầu cũng phát
+  `MEETING_ENDED` kèm `status: cancelled`. Chạm trần lượt hoặc thành viên bị lưu trữ giữa chừng thì yêu cầu `blocked`, không bỏ người.
 - Văn phòng: khi có `MEETING_STARTED`, `seatFor` xếp người tham gia vào ghế `meeting_room` (ưu tiên hơn bàn); TV hiện agenda,
   người đang nói, 3 dòng cuối (canvas texture lên vật liệu màn hình `SM_TV_Screen`); bong bóng nói trên avatar đang nói.
 - Thành viên đang bận việc khác: lượt của họ xếp hàng sau việc đó (một task/agent); tracker hiện "chờ X".
