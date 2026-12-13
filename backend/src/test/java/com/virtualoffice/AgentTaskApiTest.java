@@ -25,7 +25,7 @@ class AgentTaskApiTest extends IntegrationTest {
 
     @Test void listsSeededAgentsIdle() {
         var body = get("/api/agents", login()).getBody();
-        assertThat(JsonPath.<List<String>>read(body, "$[*].id")).containsExactly("assistant", "coding", "research");
+        assertThat(JsonPath.<List<String>>read(body, "$[*].id")).containsExactly("assistant", "coding", "research", "tracker");
         assertThat(JsonPath.<List<String>>read(body, "$[*].status")).containsOnly("idle");
         assertThat(JsonPath.<String>read(body, "$[0].avatar")).isEqualTo("robot");
     }

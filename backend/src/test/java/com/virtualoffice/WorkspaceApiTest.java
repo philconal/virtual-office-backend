@@ -51,7 +51,7 @@ class WorkspaceApiTest extends IntegrationTest {
 
     @Test void createWorkspaceSeedsAgentsAndLists() {
         UUID ws2 = createWorkspace("Second", login());
-        assertThat(db.sql("SELECT count(*) FROM agents WHERE workspace_id = ?").param(ws2).query(Long.class).single()).isEqualTo(3);
+        assertThat(db.sql("SELECT count(*) FROM agents WHERE workspace_id = ?").param(ws2).query(Long.class).single()).isEqualTo(4);
         var list = get("/api/workspaces", login());
         assertThat(JsonPath.<List<String>>read(list.getBody(), "$[*].name")).containsExactly("Văn phòng của tôi", "Second");
         assertThat(JsonPath.<List<String>>read(list.getBody(), "$[*].role")).containsExactly("owner", "owner");
@@ -83,7 +83,7 @@ class WorkspaceApiTest extends IntegrationTest {
     @Test void workspaceHeaderSelects() {
         UUID ws2 = createWorkspace("Second", login());
         var agents = exchange(HttpMethod.GET, "/api/agents", null, login(), ws2);
-        assertThat(JsonPath.<List<String>>read(agents.getBody(), "$[*].id")).containsExactlyInAnyOrder("assistant", "coding", "research");
+        assertThat(JsonPath.<List<String>>read(agents.getBody(), "$[*].id")).containsExactlyInAnyOrder("assistant", "coding", "research", "tracker");
         post("/api/agents/coding/tasks", Map.of("text", "in ws1"), login());
         var other = exchange(HttpMethod.GET, "/api/tasks", null, login(), ws2);
         assertThat(JsonPath.<List<String>>read(other.getBody(), "$[*].id")).isEmpty();

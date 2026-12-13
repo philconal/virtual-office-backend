@@ -4,6 +4,7 @@ Each DemoGraph streams the same LangGraph "updates" chunks a real agent would; t
 README.md and the Assistant really delegates to it, so desks, events and the panel all move.
 """
 import asyncio
+import json
 from types import SimpleNamespace
 
 from langchain_core.messages import AIMessage, ToolMessage
@@ -56,6 +57,20 @@ class DemoGraph:
         answer = await run_delegate(self.ctx, "coding", task)
         yield self._result("delegate", answer)
         yield self._say(f"Coding Agent reported back:\n{answer}")
+
+
+    async def _tracker(self, task):
+        yield self._say("Để tôi xem trạng thái các nhóm.", "status_overview", {})
+        data = await self.ctx.client.status_overview(self.ctx.execution_id)
+        yield self._result("status_overview", json.dumps(data, ensure_ascii=False))
+        lines = []
+        for team in data["teams"]:
+            items = team["requirements"]
+            lines.append(f"Nhóm {team['name']}: " + ("không có việc đang chạy." if not items else "; ".join(
+                f"{i['title']} ở bước {i['stepNumber']}/{i['stepCount']} ({i['step']}), {i['partsDone']}/{i['partsTotal']} phần xong"
+                + (f", chờ owner {i['waitingOwnerFor']}" if i["waitingOwnerFor"] else "")
+                + (f", cảnh báo: {', '.join(i['alerts'])}" if i["alerts"] else "") for i in items)))
+        yield self._say("\n".join(lines) or "Chưa có nhóm nào.")
 
 
 DEMO_QUESTION = "Demo: kết quả cần bàn giao ở dạng nào?"

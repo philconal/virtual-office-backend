@@ -40,7 +40,8 @@ public class Telegram {
 
     static final String HELP = """
             Đây là bot Virtual Office của workspace. Leader sẽ gửi câu hỏi, plan và báo cáo cho bạn ở đây; \
-            muốn trả lời thì reply vào đúng tin đó. Gõ /help để xem lại hướng dẫn này.""";
+            muốn trả lời thì reply vào đúng tin đó. Hỏi tiến độ thì nhắn bình thường (vd "nhóm A đang ở đâu"), Tracker sẽ trả lời. \
+            Gõ /help để xem lại hướng dẫn này.""";
 
     // Không có 0/O, 1/I/L: owner gõ lại mã bằng tay trên điện thoại.
     private static final String ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";

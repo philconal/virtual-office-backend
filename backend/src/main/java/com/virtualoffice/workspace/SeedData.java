@@ -1,6 +1,7 @@
 package com.virtualoffice.workspace;
 
 import com.virtualoffice.AppProperties;
+import com.virtualoffice.requirement.StatusQuestions;
 import com.virtualoffice.workflow.Workflows;
 import java.util.List;
 import java.util.UUID;
@@ -19,6 +20,10 @@ public class SeedData implements ApplicationRunner {
 
     private record Agent(String slug, String name, String role, String avatar, String model, String prompt, List<String> tools) { }
 
+    public static final String TRACKER_PROMPT = "Bạn là Tracker của văn phòng ảo. Owner hỏi về tiến độ (vd \"nhóm A đang ở đâu\"). "
+            + "Luôn gọi status_overview rồi trả lời ngắn bằng tiếng Việt, chỉ từ dữ liệu đó: bước hiện tại, vòng họp, việc chờ owner, "
+            + "số phần xong/tổng, cảnh báo mở, người thật bận tới mấy giờ. Không có trong dữ liệu thì nói là không biết; không đoán.";
+
     private static final List<Agent> AGENTS = List.of(
             new Agent("assistant", "Conal Assistant", "Plans work and coordinates the team", "robot", "ollama:qwen3",
                     "You are Conal Assistant, the coordinator of a small AI team in a virtual office. Answer simple "
@@ -33,7 +38,10 @@ public class SeedData implements ApplicationRunner {
             new Agent("research", "Research Agent", "Research and documentation", "human", "demo",
                     "You are the Research Agent. Use web search for anything current or factual, and name your "
                             + "sources.",
-                    List.of()));
+                    List.of()),
+            // Tracker (FR-8.5, D5): chỉ một tool chỉ đọc trạng thái tổng quát; không đọc nội dung, không hành động.
+            new Agent(StatusQuestions.TRACKER, "Tracker", "Theo dõi tiến độ các nhóm", "robot", "ollama:qwen3", TRACKER_PROMPT,
+                    List.of("status_overview")));
 
     private final JdbcClient db;
     private final PasswordEncoder encoder;
@@ -54,6 +62,14 @@ public class SeedData implements ApplicationRunner {
         // Sau seedAdmin để workspace đầu tiên cũng nhận mẫu; với DB có sẵn thì đây là chỗ bù mẫu cho workspace cũ (FR-2.5).
         int seeded = workflows.seedMissingTemplates();
         if (seeded > 0) log.info("Seeded workflow templates for {} workspaces", seeded);
+        // Workspace có trước VIRT-70 cũng có Tracker; slug "tracker" đã có (kể cả đã lưu trữ) thì để nguyên của owner.
+        int trackers = db.sql("""
+                INSERT INTO agents (workspace_id, slug, name, role, avatar, system_prompt, model, temperature, tools)
+                SELECT w.id, 'tracker', 'Tracker', 'Theo dõi tiến độ các nhóm', 'robot', ?, 'ollama:qwen3', 0.2,
+                  '[{"name":"status_overview","approval":"auto"}]'
+                FROM workspaces w WHERE NOT EXISTS (SELECT 1 FROM agents a WHERE a.workspace_id = w.id AND a.slug = 'tracker')""")
+                .param(TRACKER_PROMPT).update();
+        if (trackers > 0) log.info("Seeded the Tracker agent for {} workspaces", trackers);
     }
 
     private void seedAdmin() {

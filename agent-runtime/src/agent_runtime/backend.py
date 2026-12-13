@@ -101,6 +101,13 @@ class BackendClient:
         r.raise_for_status()
         return r.json()["taskId"]
 
+    async def status_overview(self, execution_id):
+        r = await self._send(
+            "GET", f"/internal/status-overview?executionId={execution_id}&workerId={self.worker_id}", idempotent=True
+        )
+        r.raise_for_status()
+        return r.json()
+
     async def get_task(self, task_id):
         r = await self._send("GET", f"/internal/tasks/{task_id}", idempotent=True)
         return r.json()

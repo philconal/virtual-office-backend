@@ -19,7 +19,8 @@ public class ToolCatalog {
             new Builtin("grep", "Tìm theo regex trong file (chỉ đọc)", true, null),
             new Builtin("read_file", "Đọc file văn bản (chỉ đọc)", true, null),
             new Builtin("web_search", "Tìm kiếm web (cần model Anthropic)", true, "anthropic"),
-            new Builtin("delegate", "Giao việc con cho agent khác", false, null));
+            new Builtin("delegate", "Giao việc con cho agent khác", false, null),
+            new Builtin("status_overview", "Đọc trạng thái tổng quát các nhóm (không đọc nội dung)", true, null));
 
     public static final List<String> MODELS = List.of("demo", "ollama:qwen3", "ollama:llama3.2",
             "anthropic:claude-sonnet-5-5", "anthropic:claude-opus-5-5");

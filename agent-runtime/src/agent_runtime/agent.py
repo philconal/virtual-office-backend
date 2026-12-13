@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import time
 from collections.abc import Callable
@@ -64,6 +65,15 @@ def _delegate_tool(ctx: Ctx, delegates: list[str]):
     return delegate
 
 
+def _status_tool(ctx: Ctx):
+    @tool
+    async def status_overview() -> str:
+        """Read the current status of every team (steps, meetings, waits, part counts, alerts, people). JSON."""
+        return json.dumps(await ctx.client.status_overview(ctx.execution_id), ensure_ascii=False)
+
+    return status_overview
+
+
 async def _github(ctx: Ctx, entries: list[dict]) -> list:
     found = []
     for connection in {e["connection"] for e in entries}:
@@ -103,7 +113,8 @@ async def build_agent(config: dict, ctx: Ctx, checkpointer):
     entries = config.get("tools") or []
     spec, names = config["model"], [t["name"] for t in entries]
     if spec == "demo":
-        kind = "assistant" if "delegate" in names else "coding" if "read_file" in names else "research"
+        kind = ("tracker" if "status_overview" in names else "assistant" if "delegate" in names
+                else "coding" if "read_file" in names else "research")
         return DemoGraph(kind, ctx)
     model = _model(spec, config.get("temperature"), ctx.connections)
     available = _file_tools(ctx.workspace_root)
@@ -122,6 +133,8 @@ async def build_agent(config: dict, ctx: Ctx, checkpointer):
             chosen.append(WEB_SEARCH)
         elif name == "delegate":
             chosen.append(_delegate_tool(ctx, config.get("delegates") or []))
+        elif name == "status_overview":
+            chosen.append(_status_tool(ctx))
         else:
             raise ConfigError(f"unknown tool {name}")
         if approval[name] == "ask":
