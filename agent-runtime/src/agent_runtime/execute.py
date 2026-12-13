@@ -75,18 +75,23 @@ async def _stream(claimed, lease, graph):
     return result, pending[0].value if pending else None
 
 
+def add_usage(claimed, messages, payload: dict) -> dict:
+    total = {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0}
+    for msg in messages:
+        if isinstance(msg, AIMessage) and msg.usage_metadata:
+            cache = (msg.usage_metadata.get("input_token_details") or {}).get("cache_read", 0)
+            total["inputTokens"] += msg.usage_metadata.get("input_tokens", 0) - cache
+            total["outputTokens"] += msg.usage_metadata.get("output_tokens", 0)
+            total["cacheReadTokens"] += cache
+    if any(total.values()):
+        payload["usage"] = {"model": claimed.config.get("model"), **total}
+    return payload
+
+
 async def _with_usage(claimed, graph, payload: dict) -> dict:
     try:
         state = await graph.aget_state({"configurable": {"thread_id": claimed.task_id}})
-        total = {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0}
-        for msg in (getattr(state, "values", None) or {}).get("messages", []):
-            if isinstance(msg, AIMessage) and msg.usage_metadata:
-                cache = (msg.usage_metadata.get("input_token_details") or {}).get("cache_read", 0)
-                total["inputTokens"] += msg.usage_metadata.get("input_tokens", 0) - cache
-                total["outputTokens"] += msg.usage_metadata.get("output_tokens", 0)
-                total["cacheReadTokens"] += cache
-        if any(total.values()):
-            payload["usage"] = {"model": claimed.config.get("model"), **total}
+        add_usage(claimed, (getattr(state, "values", None) or {}).get("messages", []), payload)
     except Exception:
         log.warning("execution %s: cannot read token usage", claimed.execution_id)
     return payload

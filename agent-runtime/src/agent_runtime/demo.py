@@ -56,3 +56,46 @@ class DemoGraph:
         answer = await run_delegate(self.ctx, "coding", task)
         yield self._result("delegate", answer)
         yield self._say(f"Coding Agent reported back:\n{answer}")
+
+
+DEMO_QUESTION = "Demo: kết quả cần bàn giao ở dạng nào?"
+
+
+def _members(config) -> list[dict]:
+    seen = {}
+    for team in config.get("teams") or []:
+        for m in team.get("roster") or []:
+            seen.setdefault(m.get("slug"), m)
+    return list(seen.values())
+
+
+def scripted(schema: str, config: dict, text: str) -> dict:
+    """Kết quả cố định, đúng schema cho task điều phối (NFR-9): chạy hết quy trình không cần LLM. Không giữ trạng thái: clarify
+    hỏi một câu ở vòng đầu, vòng sau đầu vào đã chứa câu hỏi đó (Spring đưa hỏi đáp trước vào đầu vào) thì báo đã rõ."""
+    members = _members(config)
+    name = config.get("name") or "agent"
+    if schema == "clarify":
+        ready = DEMO_QUESTION in text
+        return {"questions": [] if ready else [DEMO_QUESTION], "ready": ready}
+    if schema == "meeting_turn":
+        return {"text": f"{name}: tôi đồng ý với hướng đi, phần của tôi sẵn sàng. {NOTE}"}
+    if schema == "meeting_close":
+        return {"summary": f"Demo: nhóm thống nhất hướng làm. {NOTE}", "decisions": ["Làm theo plan đã bàn"], "needMoreRounds": False}
+    if schema == "plan":
+        return {"summary": f"Demo: plan mẫu. {NOTE}", "details": "Chia việc theo vai trò, mỗi người một phần.",
+                "architecture": None, "branches": [], "tasks": [f"Phần của {m.get('name')}" for m in members] or ["Phần việc chính"]}
+    if schema == "split":
+        return {"parts": [{"title": f"Phần của {m.get('name')}", "details": "Demo: làm phần việc theo vai trò.",
+                           "role": m.get("role"), "agent": m.get("slug"), "dueInHours": 4, "needsPerson": False}
+                          for m in members]}
+    if schema == "review":
+        return {"passed": True, "issues": []}
+    if schema == "alert_decision":
+        return {"action": "wait", "agent": None, "reason": "Demo: chờ thêm."}
+    if schema == "report":
+        return {"summary": f"Demo: yêu cầu đã xong. {NOTE}", "unfinished": [],
+                "parts": [{"title": f"Phần của {m.get('name')}", "agent": m.get("slug") or "", "status": "completed",
+                           "result": "Demo: đã xong."} for m in members]}
+    if schema == "noop":
+        return {"ok": True}
+    raise ValueError(f"không có kịch bản demo cho schema {schema}")
