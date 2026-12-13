@@ -193,6 +193,42 @@ Bật một lần, ở **mỗi repo deploy** (`virtual-office-backend`, `virtual
   ```
 - Yêu cầu `blocked` giữa cuộc họp (lý do ở `history`: thành viên bị lưu trữ, task lượt họp lỗi/huỷ, chạm trần số người × `roundsMax`): không có thử lại tự động; owner huỷ yêu cầu, cuộc họp chuyển `cancelled`.
 
+## Báo cáo sáng không tới / tới hai lần
+
+- Mỗi instance quét mỗi phút; workspace được "nhận" bằng một câu UPDATE có điều kiện trên `workspaces.last_report_date`
+  (ngày theo múi giờ báo cáo), cùng transaction với tin ra, nên hai instance không gửi trùng. Tắt job ở một instance:
+  `APP_MORNING_REPORT_ENABLED=false`.
+- Xem giờ, múi giờ và ngày gửi gần nhất:
+  ```
+  dc exec postgres psql -U postgres -d virtual_office -c "select name, report_hour, report_time_zone, last_report_date, (now() at time zone report_time_zone) as local_now from workspaces"
+  ```
+- Gửi lại hôm nay: `update workspaces set last_report_date = null where id='<id>'` (phút sau job gửi nếu đã qua giờ báo cáo).
+- Tin đã xếp mà không tới: xem mục Telegram (hàng `telegram_outbox`, `ref->>'kind' = 'morning_report'`).
+
+## Tracker và cảnh báo
+
+- Cảnh báo đang mở: mỗi vấn đề một dòng, tự đóng khi vấn đề hết; leader quyết qua task `alert_decision`:
+  ```
+  dc exec postgres psql -U postgres -d virtual_office -c "select a.kind, a.detail, a.decision, a.opened_at from tracker_alerts a where a.resolved_at is null order by a.opened_at"
+  ```
+- `decision` có `"applied": false` hoặc `"action": "invalid"`: quyết định không thực hiện được (agent không trong nhóm,
+  output sai). Không có thử lại tự động: owner giao lại/huỷ trên web, hoặc đóng cảnh báo để tracker mở lại ở lượt sau:
+  `update tracker_alerts set resolved_at = now() where id='<id>'`.
+- Yêu cầu `waiting_person`: bước cần người thật đang bận/vắng; tự chạy tiếp khi người đó rảnh (job mỗi phút), tracker
+  báo leader khi quá `dueInHours` của bước.
+
+## Gỡ dữ liệu người thật
+
+- Người đó tự tạm dừng/rút lại ở trang đồng ý: trạng thái xoá ngay, không cần làm gì.
+- Owner gỡ liên kết: `DELETE /api/agents/{slug}/person` (xoá `person_links` và `person_status`).
+- Yêu cầu xoá từ người đó (không vào được trang): gỡ liên kết như trên; kiểm không còn gì:
+  ```
+  dc exec postgres psql -U postgres -d virtual_office -c "select count(*) from person_links l join person_status s on s.agent_id = l.agent_id where l.email = '<email>'"
+  ```
+  Chỉ trạng thái hiện tại được lưu (không lịch sử); log không in email.
+- Gỡ cả kết nối Microsoft của workspace: xoá kết nối ở "Kết nối" (xoá theo mọi liên kết người của nó), rồi thu hồi client
+  secret ở Entra.
+
 ## Vượt hạn mức chi phí
 
 Task dùng model anthropic nằm ở `queued` và web hiện banner. Owner nâng hạn mức bằng `PATCH /api/workspaces/{id} {"monthlyBudgetUsd": N}` (hoặc qua mục "Chi phí"); task tự chạy tiếp khi hạn mức đủ.

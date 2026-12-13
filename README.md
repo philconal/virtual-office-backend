@@ -100,6 +100,52 @@ Read-only GitHub tools run on their own. Tools with side effects (for example a 
 at its desk and an approval card appears in its panel; "Phê duyệt" runs the tool, "Từ chối" (with an optional reason)
 tells the agent it was rejected.
 
+## Teams, workflows and requirements
+
+An owner builds a **workflow** (steps from a fixed menu: `clarify`, `meeting`, `plan`, `approval`, `assign`, `review`,
+`report`; templates "Software feature" and "Business request" are seeded) and a **team** (a leader agent, members with a
+role, one workflow). A **requirement** given to a team runs the workflow version it started with, one step at a time:
+the leader asks back, the team meets (the 3D meeting room and its TV follow the meeting), the leader writes a plan the
+owner approves, parts run in parallel on members, reviewers check them, and the leader's final report closes it.
+Design: `docs/superpowers/specs/2026-12-13-team-workflow-design.md`, requirements: `…-team-workflow-srs.md`.
+
+A rule-based **tracker** (every minute, every instance) alerts the leader once per problem (failed or overdue part,
+stalled agent, meeting turn waiting, "ask first" approval waiting, budget, a needed person unavailable); the leader
+decides and the tracker applies it, never retrying on its own. Every workspace has a **Tracker** agent whose only tool
+reads the status overview (steps, counts, alerts, people's availability, never content): ask it "nhóm A đang ở đâu" on
+the web or in Telegram.
+
+## Telegram
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`), copy the token.
+2. Owner adds it in **Kết nối**: `POST /api/connections {"kind": "telegram", "name": "Bot", "token": "<token>"}` (one bot
+   per workspace; the token is checked with `getMe` and stored encrypted with `MASTER_KEY`). Set `APP_WEB_URL` to the
+   web app's URL so messages link to plans.
+3. Each owner links their own chat: **Liên kết Telegram** on the web shows a one-time code and a `t.me/<bot>?start=<code>`
+   link (valid 10 minutes). Strangers get no answer at all.
+
+Owners then get the leader's questions (reply to answer), plans with Duyệt / Từ chối / Góp ý buttons, meeting starts
+(reply to speak in the meeting), alerts that ask for the owner, the final report, and the **morning report** at the
+workspace's hour and time zone (`GET/PUT /api/workspaces/{id}/digest {"hour": 8, "timeZone": "Asia/Ho_Chi_Minh"}`).
+`/new <team> <text>` gives a team a requirement; any other plain message is a status question for the Tracker.
+The backend long-polls Telegram (no webhook, nothing to expose); see the runbook for the outbox and the poller.
+
+## Real people (Microsoft 365)
+
+An agent can stand for a real person: their availability (and busy-until) shows on the agent, in requirements, Tracker
+answers and the morning report, and workflow steps or parts marked `needsPerson` wait for them (busy), let the agent stand
+in (`agentFallback`), or ask the owner (away). Setup and the permissions IT must grant: `docs/microsoft-365-spike.md`.
+
+1. Owner adds the company app: `POST /api/connections {"kind": "microsoft", "name": "M365", "tenantId": "…",
+   "clientId": "…", "token": "<client secret>"}`.
+2. Owner picks the person for an agent by email: `POST /api/agents/{slug}/person {"connectionId", "email"}` returns a
+   consent link (7 days). Nothing is read before the person signs in with Microsoft on that page and agrees; they can
+   pause or withdraw there at any time, which deletes their status immediately.
+3. Only presence and calendar free/busy times are read; titles, attendees and messages never are.
+
+Demo without Microsoft: `APP_PEOPLE_FAKE=true` (dev only) allows a fake connection (`"fake": true`) whose people are set by
+hand: `PUT /api/agents/{slug}/person/fake-status {"availability": "in_meeting", "busyUntil": "…"}`.
+
 ## Tests
 
 `cd backend && mvn verify` (Java 21, Testcontainers, needs Docker), `cd agent-runtime && uv run pytest`.
