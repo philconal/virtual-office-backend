@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,6 +36,13 @@ public class ExecutionQueue {
 
     record Stored(UUID workspaceId, OfficeEvent event) { }
 
+    /**
+     * Task vừa kết thúc (xong, lỗi, huỷ) theo bất kỳ đường nào. Phát trong transaction ghi kết quả; người nghe dùng
+     * {@code @TransactionalEventListener} nên chỉ nhận sau khi commit. Mất sự kiện (sập giữa commit và người nghe) thì job
+     * quét của người nghe phải bù, đừng coi sự kiện này là chắc chắn tới.
+     */
+    public record TaskFinished(UUID taskId) { }
+
     private static final Set<String> WORKER_TYPES = Set.of(
             "AGENT_MESSAGE", "AGENT_TOOL_STARTED", "AGENT_TOOL_COMPLETED", "TASK_COMPLETED", "TASK_FAILED", "TASK_CANCELLED");
 
@@ -46,8 +54,11 @@ public class ExecutionQueue {
     private final JsonMapper json;
     private final Connections connections;
     private final Usage usage;
+    private final ApplicationEventPublisher publisher;
 
-    ExecutionQueue(JdbcClient db, PlatformTransactionManager tm, EventHub hub, JsonMapper json, Connections connections, Usage usage) {
+    ExecutionQueue(JdbcClient db, PlatformTransactionManager tm, EventHub hub, JsonMapper json, Connections connections, Usage usage,
+            ApplicationEventPublisher publisher) {
+        this.publisher = publisher;
         this.connections = connections;
         this.usage = usage;
         this.db = db;
@@ -214,8 +225,12 @@ public class ExecutionQueue {
     private boolean finish(UUID executionId, List<String> from, String status, String column, Object value) {
         var taskId = db.sql("UPDATE agent_executions SET status = :s, finished_at = now() WHERE id = :i AND status IN (:f) RETURNING task_id")
                 .param("s", status).param("i", executionId).param("f", from).query(UUID.class).optional();
-        taskId.ifPresent(t -> db.sql("UPDATE tasks SET status = ?, " + column + " = ?, finished_at = now() WHERE id = ?")
-                .params(status, value == null ? null : value.toString(), t).update());
+        // Kết quả dạng object/array (task điều phối trả JSON theo outputSchema) lưu thành JSON, không phải Map.toString().
+        String text = value == null ? null : value instanceof String str ? str : json.writeValueAsString(value);
+        taskId.ifPresent(t -> {
+            db.sql("UPDATE tasks SET status = ?, " + column + " = ?, finished_at = now() WHERE id = ?").params(status, text, t).update();
+            publisher.publishEvent(new TaskFinished(t));
+        });
         return taskId.isPresent();
     }
 

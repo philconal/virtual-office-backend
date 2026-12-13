@@ -89,8 +89,8 @@ public class Teams {
     }
 
     /**
-     * FR-1.4. Khoá dòng nhóm trước khi kiểm: VIRT-57 tạo yêu cầu phải khoá cùng dòng này (FOR SHARE) thì "kiểm rồi lưu trữ"
-     * mới không lọt một yêu cầu tạo chen giữa.
+     * FR-1.4. Khoá dòng nhóm trước khi kiểm: tạo yêu cầu khoá cùng dòng này (FOR SHARE, Requirements.create) nên "kiểm rồi
+     * lưu trữ" không lọt một yêu cầu tạo chen giữa.
      */
     @Transactional
     public void archive(UUID ws, UUID id) {
@@ -101,12 +101,10 @@ public class Teams {
         db.sql("UPDATE teams SET archived_at = now() WHERE id = ?").param(id).update();
     }
 
-    /**
-     * Nhóm còn yêu cầu chưa kết thúc không? Bảng requirements chưa có (VIRT-57), nên tạm luôn false. VIRT-57 thay thân hàm
-     * bằng {@code EXISTS (SELECT 1 FROM requirements WHERE team_id = ? AND status NOT IN ('done', 'cancelled'))}.
-     */
+    /** Nhóm còn yêu cầu chưa kết thúc không? Yêu cầu bị chặn hay đang chờ vẫn tính: phải huỷ trước khi lưu trữ nhóm. */
     public boolean hasRunningRequirements(UUID teamId) {
-        return false;
+        return db.sql("SELECT EXISTS (SELECT 1 FROM requirements WHERE team_id = ? AND status NOT IN ('done', 'cancelled'))")
+                .param(teamId).query(Boolean.class).single();
     }
 
     /** Danh bạ một nhóm: thành viên còn hoạt động, theo slug (FR-1.3). */
