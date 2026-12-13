@@ -9,6 +9,7 @@ import com.virtualoffice.telegram.Telegram;
 import com.virtualoffice.workflow.WorkflowSteps;
 import com.virtualoffice.workflow.WorkflowSteps.Step;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -66,7 +67,7 @@ public class RequirementEngine {
             "meeting_close", Map.of("summary", String.class, "decisions", List.class, "needMoreRounds", Boolean.class));
 
     /** Kết quả {@link #answer}: không ném lỗi, vì handler Telegram gọi trong transaction của update (lỗi = mất cả tin trả lời). */
-    public enum Answer { OK, NOT_WAITING, NOT_FOUND }
+    public enum Answer { OK, NOT_WAITING, NOT_FOUND, INVALID }
 
     private static final Pattern FENCE = Pattern.compile("```(?:json)?\\s*(.*?)```", Pattern.DOTALL);
     private static final TypeReference<List<Step>> STEPS = new TypeReference<>() { };
@@ -127,7 +128,10 @@ public class RequirementEngine {
     public void sweep() {
         for (UUID id : db.sql("""
                 SELECT r.id FROM requirements r
-                WHERE r.status = 'active' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.requirement_id = r.id AND t.finished_at IS NULL)""")
+                WHERE (r.status = 'active' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.requirement_id = r.id AND t.finished_at IS NULL))
+                  -- Người thật hết bận không phát sự kiện cho yêu cầu: job này là thứ xem lại mỗi phút (FR-11.9).
+                  OR r.status = 'waiting_person'
+                  OR (r.status = 'active' AND EXISTS (SELECT 1 FROM requirement_parts p WHERE p.requirement_id = r.id AND p.status = 'waiting_person'))""")
                 .query(UUID.class).list())
             redrive(() -> drive(id));
     }
@@ -162,8 +166,15 @@ public class RequirementEngine {
     /** Làm việc kế tiếp của yêu cầu. Gọi trong transaction. */
     void drive(UUID requirementId) {
         var r = lock(requirementId, null).orElse(null);
-        if (r == null || !r.status().equals("active") || r.stepIndex() >= r.steps().size()) return;
+        if (r == null || r.stepIndex() >= r.steps().size()) return;
+        if (!r.status().equals("active") && !r.status().equals("waiting_person")) return;
         if (r.taskId() == null) {
+            // Chỉ gác trước khi bước bắt đầu (step_state chưa có gì ngoài khoá person): người bận giữa chừng không dừng bước dở.
+            if (needsPerson(r.step()) && r.state().keySet().stream().allMatch("person"::equals)) {
+                r = personGate(r);
+                if (r == null) return;
+            }
+            if (!r.status().equals("active")) return;
             start(r);
             return;
         }
@@ -579,18 +590,23 @@ public class RequirementEngine {
             }
             load.merge(slug, 1, Integer::sum);
             int hours = p.get("dueInHours") instanceof Number n ? Math.max(WorkflowSteps.HOURS_MIN, Math.min(WorkflowSteps.HOURS_MAX, n.intValue())) : defaultHours;
-            resolved.add(new Object[] {title.strip(), p.get("details") instanceof String d ? d : "", slug, hours});
+            resolved.add(new Object[] {title.strip(), p.get("details") instanceof String d ? d : "", slug, hours,
+                    Boolean.TRUE.equals(p.get("needsPerson"))});
         }
         String plan = planText(r);
         for (var p : resolved) {
-            String input = partInput(r, plan, (String) p[0], (String) p[1], (Integer) p[3]);
-            UUID task = tasks.createForRequirement(r.workspaceId(), r.id(), (String) p[2], input, Map.of());
+            // Phần cần người thật chưa sẵn sàng: tạo phần chờ, chưa có task; syncParts giao khi người đó rảnh (FR-11.9).
+            boolean waits = (Boolean) p[4] && !partPersonReady(r, (String) p[2]);
+            UUID task = waits ? null : tasks.createForRequirement(r.workspaceId(), r.id(), (String) p[2],
+                    partInput(r, plan, (String) p[0], (String) p[1], (Integer) p[3]), Map.of());
             var part = db.sql("""
-                    INSERT INTO requirement_parts (requirement_id, title, details, agent_id, task_id, due_at, status)
-                    SELECT ?, ?, ?, a.id, ?, now() + make_interval(hours => ?), 'running' FROM agents a WHERE a.workspace_id = ? AND a.slug = ?
-                    RETURNING id, due_at""").params(r.id(), p[0], p[1], task, p[3], r.workspaceId(), p[2]).query().singleRow();
+                    INSERT INTO requirement_parts (requirement_id, title, details, agent_id, task_id, due_at, status, needs_person)
+                    SELECT ?, ?, ?, a.id, ?, now() + make_interval(hours => ?), ?, ? FROM agents a WHERE a.workspace_id = ? AND a.slug = ?
+                    RETURNING id, due_at""").params(r.id(), p[0], p[1], task, p[3], waits ? "waiting_person" : "running", p[4],
+                    r.workspaceId(), p[2]).query().singleRow();
             queue.publishWorkspace(r.workspaceId(), "PART_ASSIGNED", (String) p[2], Map.of("requirementId", r.id().toString(),
-                    "partId", part.get("id").toString(), "title", p[0], "agent", p[2], "dueAt", part.get("due_at").toString()));
+                    "partId", part.get("id").toString(), "title", p[0], "agent", p[2], "dueAt", part.get("due_at").toString(),
+                    "waitingPerson", waits));
         }
         var state = new HashMap<String, Object>(r.state());
         state.remove("taskId");
@@ -651,10 +667,157 @@ public class RequirementEngine {
         return true;
     }
 
+    // ---- Người thật trong quy trình (FR-11.9) ----
+
+    /** Trạng thái hiện tại của người thật mà agent đại diện; rỗng khi agent không đại diện ai (hoặc người đó chưa/không còn đồng ý). */
+    record Person(String agent, String name, String availability, OffsetDateTime busyUntil) { }
+
+    java.util.Optional<Person> personOf(UUID ws, String slug) {
+        return db.sql("""
+                SELECT a.slug, l.display_name, coalesce(s.availability, 'unknown') AS availability, s.busy_until
+                FROM agents a JOIN person_links l ON l.agent_id = a.id AND l.consent = 'accepted'
+                LEFT JOIN person_status s ON s.agent_id = a.id WHERE a.workspace_id = ? AND a.slug = ?""")
+                .params(ws, slug).query((rs, n) -> new Person(rs.getString("slug"), rs.getString("display_name"), rs.getString("availability"),
+                        rs.getObject("busy_until", OffsetDateTime.class))).optional();
+    }
+
+    private static final Set<String> BUSY = Set.of("busy", "in_meeting", "dnd");
+
+    static boolean needsPerson(Step s) {
+        return s.options() != null && Boolean.TRUE.equals(s.options().get("needsPerson"));
+    }
+
+    private static boolean agentFallback(Step s) {
+        return s.options() != null && Boolean.TRUE.equals(s.options().get("agentFallback"));
+    }
+
+    /** Phần việc cần người: giao ngay nếu người rảnh, agent không đại diện ai, hoặc người bận mà bước cho phép agent làm thay. */
+    private boolean partPersonReady(Current r, String slug) {
+        var p = personOf(r.workspaceId(), slug);
+        return p.isEmpty() || p.get().availability().equals("available") || (BUSY.contains(p.get().availability()) && agentFallback(r.step()));
+    }
+
+    /**
+     * Cổng trước bước {@code needsPerson} (người của leader, hoặc người thay owner đã chọn). Rảnh → bước chạy. Bận/đang họp/không
+     * làm phiền → chờ tới khi rảnh, không nhắn người đó; bước cho phép thì agent làm thay. Vắng/ngoại tuyến/nghỉ phép/không rõ
+     * → hỏi owner: chờ, người thay, làm không có họ. Trả yêu cầu (đã khoá lại) nếu bước được chạy, {@code null} nếu phải chờ.
+     */
+    @SuppressWarnings("unchecked")
+    private Current personGate(Current r) {
+        var gate = r.state().get("person") instanceof Map<?, ?> m ? new HashMap<>((Map<String, Object>) m) : new HashMap<String, Object>();
+        if (Boolean.TRUE.equals(gate.get("cleared"))) return r;
+        String agent = gate.get("agent") instanceof String a ? a : r.leader();
+        var person = personOf(r.workspaceId(), agent);
+        String availability = person.map(Person::availability).orElse(null);
+        String how = availability == null ? "no_person" : availability.equals("available") ? "available"
+                : BUSY.contains(availability) && agentFallback(r.step()) ? "agent_fallback" : null;
+        if (how != null) {
+            gate.put("agent", agent);
+            gate.put("cleared", true);
+            gate.put("how", how);
+            setPersonState(r, "active", gate, "person_ready", Map.of("agent", agent, "how", how));
+            if (how.equals("agent_fallback"))
+                message(r.id(), "out", null, r.leader(), "note", person.get().name() + " đang bận, agent " + agent + " làm thay bước này.", null);
+            if (r.status().equals("waiting_person")) changed(r, "active", r.stepIndex(), null);
+            return lock(r.id(), null).orElse(null);
+        }
+        gate.put("agent", agent);
+        gate.put("availability", availability);
+        gate.put("until", person.get().busyUntil() == null ? null : person.get().busyUntil().toString());
+        if (BUSY.contains(availability) || Boolean.TRUE.equals(gate.get("waitChosen"))) {
+            // Đã chờ thì không ghi lại mỗi phút: lịch sử chỉ có lần bắt đầu chờ.
+            if (r.status().equals("active")) {
+                setPersonState(r, "waiting_person", gate, "waiting_person", Map.of("agent", agent, "availability", availability));
+                changed(r, "waiting_person", r.stepIndex(), person.get().name() + " " + availability);
+            }
+            return null;
+        }
+        gate.put("asked", true);
+        setPersonState(r, "waiting_owner", gate, "person_unavailable", Map.of("agent", agent, "availability", availability));
+        String id = r.id().toString();
+        String ask = "Bước \"" + r.step().label() + "\" của yêu cầu \"" + r.title() + "\" cần " + person.get().name() + " (agent " + agent
+                + ") nhưng người đó đang " + availability + ". Chờ, làm không có họ, hoặc reply tin này với agent của người thay.";
+        message(r.id(), "out", null, r.leader(), "question", ask, null);
+        telegram.sendToOwners(r.workspaceId(), ask, List.of(List.of(new Telegram.Button("Chờ", "n:" + id + ":w"),
+                new Telegram.Button("Làm không có họ", "n:" + id + ":x"))), Map.of("requirementId", id, "kind", "person"));
+        queue.publishWorkspace(r.workspaceId(), "REQUIREMENT_WAITING_OWNER", r.leader(), Map.of("requirementId", id,
+                "status", "waiting_owner", "stepIndex", r.stepIndex(), "kind", "person", "agent", agent));
+        changed(r, "waiting_owner", r.stepIndex(), person.get().name() + " " + availability);
+        return null;
+    }
+
+    /** Ghi trạng thái cổng người thật; điều kiện giống {@link #update} nhưng nhận cả trạng thái chờ người (FR-11.9). */
+    private boolean setPersonState(Current r, String status, Map<String, Object> gate, String event, Map<String, Object> extra) {
+        return db.sql("""
+                UPDATE requirements SET status = :st, step_state = jsonb_build_object('person', CAST(:g AS jsonb)),
+                  history = history || CAST(:e AS jsonb), updated_at = now()
+                WHERE id = :id AND step_index = :i AND status IN ('active', 'waiting_person', 'waiting_owner')""")
+                .param("st", status).param("g", json.writeValueAsString(gate)).param("e", json.writeValueAsString(List.of(entry(r, event, extra))))
+                .param("id", r.id()).param("i", r.stepIndex()).update() == 1;
+    }
+
+    public enum PersonDecision { WAIT, WITHOUT, SUBSTITUTE }
+
+    /**
+     * Owner trả lời câu hỏi "người thật vắng" (FR-11.9): chờ tới khi người đó rảnh, làm không có họ, hoặc người thay (agent khác của
+     * nhóm đại diện một người đã đồng ý). Quyết định đầu tiên thắng như duyệt plan.
+     */
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public Answer decidePerson(UUID workspaceId, UUID requirementId, UUID userId, PersonDecision d, String substitute, String via) {
+        var r = lock(requirementId, workspaceId).orElse(null);
+        if (r == null) return Answer.NOT_FOUND;
+        if (!r.status().equals("waiting_owner") || !(r.state().get("person") instanceof Map<?, ?> m) || !Boolean.TRUE.equals(m.get("asked")))
+            return Answer.NOT_WAITING;
+        var gate = new HashMap<>((Map<String, Object>) m);
+        gate.remove("asked");
+        String note;
+        switch (d) {
+            case WAIT -> {
+                gate.put("waitChosen", true);
+                note = "Chờ " + gate.get("agent") + " rảnh";
+            }
+            case WITHOUT -> {
+                gate.put("cleared", true);
+                gate.put("how", "without");
+                note = "Làm bước này không có " + gate.get("agent");
+            }
+            default -> {
+                String slug = substitute == null ? "" : substitute.strip().replaceFirst("^@", "");
+                boolean inTeam = slug.equals(r.leader()) || teams.roster(r.teamId()).stream().anyMatch(x -> x.slug().equals(slug));
+                if (!inTeam || slug.equals(gate.get("agent")) || personOf(r.workspaceId(), slug).isEmpty()) return Answer.INVALID;
+                gate = new HashMap<>(Map.of("agent", slug));
+                note = "Người thay: " + slug;
+            }
+        }
+        message(r.id(), "in", userId, null, "decision", note, null);
+        setPersonState(r, d == PersonDecision.WAIT ? "waiting_person" : "active", gate, "person_decided",
+                Map.of("decision", d.name().toLowerCase(Locale.ROOT), "byUserId", userId, "via", via));
+        changed(r, d == PersonDecision.WAIT ? "waiting_person" : "active", r.stepIndex(), note);
+        if (d != PersonDecision.WAIT) drive(r.id());
+        return Answer.OK;
+    }
+
     private record PartSummary(int running, List<String> broken) { }
 
     /** Chép trạng thái task vào phần việc đã xong (một lần, có điều kiện) và phát PART_FINISHED; đếm phần còn chạy / hỏng. */
     private PartSummary syncParts(Current r) {
+        String plan = null;
+        for (var w : db.sql("""
+                SELECT p.id, p.title, coalesce(p.details, '') AS details, a.slug,
+                  greatest(1, ceil(extract(epoch FROM (p.due_at - p.created_at)) / 3600))::int AS hours
+                FROM requirement_parts p JOIN agents a ON a.id = p.agent_id WHERE p.requirement_id = ? AND p.status = 'waiting_person'
+                ORDER BY p.created_at, p.title""").param(r.id()).query().listOfRows()) {
+            String slug = (String) w.get("slug");
+            if (!partPersonReady(r, slug)) continue;
+            if (plan == null) plan = planText(r);
+            UUID task = tasks.createForRequirement(r.workspaceId(), r.id(), slug,
+                    partInput(r, plan, (String) w.get("title"), (String) w.get("details"), (Integer) w.get("hours")), Map.of());
+            db.sql("UPDATE requirement_parts SET task_id = ?, status = 'running' WHERE id = ? AND status = 'waiting_person'")
+                    .params(task, w.get("id")).update();
+            queue.publishWorkspace(r.workspaceId(), "PART_ASSIGNED", slug, Map.of("requirementId", r.id().toString(),
+                    "partId", w.get("id").toString(), "title", w.get("title"), "agent", slug, "personReady", true));
+        }
         var finished = db.sql("""
                 UPDATE requirement_parts p SET status = CASE t.status WHEN 'completed' THEN 'done' ELSE t.status END,
                   result = coalesce(t.result, t.error), finished_at = now()
@@ -663,7 +826,7 @@ public class RequirementEngine {
         for (var f : finished)
             queue.publishWorkspace(r.workspaceId(), "PART_FINISHED", (String) f.get("agent"), Map.of("requirementId", r.id().toString(),
                     "partId", f.get("id").toString(), "title", f.get("title"), "status", f.get("status")));
-        int running = db.sql("SELECT count(*) FROM requirement_parts WHERE requirement_id = ? AND status = 'running'").param(r.id())
+        int running = db.sql("SELECT count(*) FROM requirement_parts WHERE requirement_id = ? AND status IN ('running', 'waiting_person')").param(r.id())
                 .query(Integer.class).single();
         // Chỉ phần của lần chia gần nhất mới quyết định bước đi tiếp: phần hỏng cũ đã được làm lại thì không chặn nữa.
         var broken = db.sql("""
@@ -817,7 +980,7 @@ public class RequirementEngine {
                 .param(requirementId).query(UUID.class).list())
             queue.cancel(workspaceId, task);
         meetings.cancelFor(workspaceId, requirementId);
-        db.sql("UPDATE requirement_parts SET status = 'cancelled', finished_at = now() WHERE requirement_id = ? AND status = 'running'")
+        db.sql("UPDATE requirement_parts SET status = 'cancelled', finished_at = now() WHERE requirement_id = ? AND status IN ('running', 'waiting_person')")
                 .param(requirementId).update();
         var entry = entry(r, "cancelled", Map.of("byUserId", userId));
         db.sql("""

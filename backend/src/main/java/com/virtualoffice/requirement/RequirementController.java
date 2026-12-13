@@ -104,6 +104,23 @@ class RequirementController {
     }
 
     /** Owner duyệt/từ chối/góp ý plan trên web (FR-6.3), hoặc chọn cách làm tiếp khi plan bị từ chối quá số lần (FR-6.5). */
+    record PersonDecisionIn(@NotNull RequirementEngine.PersonDecision decision, String agent) { }
+
+    /** Owner trả lời "người thật vắng" trên web (FR-11.9). */
+    @PostMapping("/api/requirements/{id}/person/decision")
+    Requirements.Requirement decidePerson(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id, @Valid @RequestBody PersonDecisionIn in) {
+        var cu = CurrentUser.from(jwt, workspaces);
+        permissions.requireOwner(cu);
+        switch (engine.decidePerson(cu.workspaceId(), id, cu.userId(), in.decision(), in.agent(), "web")) {
+            case NOT_FOUND -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no requirement " + id);
+            case NOT_WAITING -> throw new ResponseStatusException(HttpStatus.CONFLICT, "Yêu cầu không chờ quyết định về người thật (đã có người quyết định?)");
+            case INVALID -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "agent: người thay phải là agent khác trong nhóm, đại diện một người đã đồng ý");
+            case OK -> { }
+        }
+        return requirements.get(cu.workspaceId(), id);
+    }
+
     @PostMapping("/api/requirements/{id}/plan/decision")
     Requirements.Requirement decide(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id, @Valid @RequestBody DecisionIn in) {
         var cu = CurrentUser.from(jwt, workspaces);
