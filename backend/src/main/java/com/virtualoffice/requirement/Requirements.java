@@ -92,6 +92,18 @@ public class Requirements {
                 WHERE m.requirement_id = ? ORDER BY m.created_at, m.id""").param(id).query(Message.class).list();
     }
 
+    /** Phần việc của yêu cầu và kết quả (FR-3.4, FR-7.2). */
+    public record Part(UUID id, String title, String details, String agent, String status, String result, OffsetDateTime dueAt,
+            OffsetDateTime createdAt, OffsetDateTime finishedAt) { }
+
+    public List<Part> parts(UUID ws, UUID id) {
+        get(ws, id);
+        return db.sql("""
+                SELECT p.id, p.title, p.details, a.slug AS agent, p.status, p.result, p.due_at, p.created_at, p.finished_at
+                FROM requirement_parts p LEFT JOIN agents a ON a.id = p.agent_id WHERE p.requirement_id = ? ORDER BY p.created_at, p.title""")
+                .param(id).query(Part.class).list();
+    }
+
     public List<Requirement> list(UUID ws) {
         return db.sql(SELECT + " ORDER BY r.created_at DESC, r.id DESC LIMIT 200").param(ws).query(this::requirement).list();
     }
