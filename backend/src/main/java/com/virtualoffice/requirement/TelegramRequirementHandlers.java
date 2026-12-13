@@ -106,6 +106,57 @@ class TelegramRequirementHandlers {
         }
     }
 
+    /** Nút dưới tin "người thật vắng" ({@code n:<id>:w|x}) và reply bằng tên agent của người thay (FR-11.9). */
+    @Component
+    @Order(16)
+    static class PersonDecision implements TelegramHandler {
+        private final RequirementEngine engine;
+        private final Telegram telegram;
+
+        PersonDecision(RequirementEngine engine, Telegram telegram) {
+            this.engine = engine;
+            this.telegram = telegram;
+        }
+
+        @Override
+        public boolean handle(Inbound in) {
+            UUID id;
+            RequirementEngine.PersonDecision d;
+            String agent = null;
+            try {
+                if (in.callbackData() != null && in.callbackData().startsWith("n:")) {
+                    String[] p = in.callbackData().split(":");
+                    if (p.length != 3) return false;
+                    id = UUID.fromString(p[1]);
+                    d = switch (p[2]) {
+                        case "w" -> RequirementEngine.PersonDecision.WAIT;
+                        case "x" -> RequirementEngine.PersonDecision.WITHOUT;
+                        default -> null;
+                    };
+                    if (d == null) return false;
+                } else if (in.text() != null && "person".equals(in.ref().get("kind")) && in.ref().get("requirementId") instanceof String r) {
+                    id = UUID.fromString(r);
+                    d = RequirementEngine.PersonDecision.SUBSTITUTE;
+                    agent = in.text().strip();
+                } else {
+                    return false;
+                }
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+            telegram.reply(in, switch (engine.decidePerson(in.workspaceId(), id, in.userId(), d, agent, "telegram")) {
+                case OK -> switch (d) {
+                    case WAIT -> "Sẽ chờ người đó rảnh rồi làm tiếp.";
+                    case WITHOUT -> "Nhóm làm tiếp bước này không có người đó.";
+                    case SUBSTITUTE -> "Đã chọn người thay: " + agent + ".";
+                };
+                case INVALID -> "Người thay phải là agent khác trong nhóm, đại diện một người đã đồng ý. Reply lại với tên agent.";
+                default -> "Đã có người quyết định, hoặc yêu cầu không còn chờ quyết định này.";
+            }, null, null);
+            return true;
+        }
+    }
+
     /**
      * {@code /new <nhóm> <nội dung>} (FR-3.1, FR-9.5). Tên nhóm có thể có dấu cách, nên lấy nhóm có tên dài nhất khớp đầu
      * câu (không phân biệt hoa thường). Kiểm nhóm đủ người trước khi tạo: lỗi trong {@link Requirements#create} (transaction

@@ -40,6 +40,8 @@ public final class WorkflowSteps {
     /** Tuỳ chọn chung mọi bước: bước cần người thật mà agent đại diện, và hạn của bước. */
     public static final Map<String, Option> COMMON = Map.of(
             "needsPerson", new Flag(),
+            // Người thật bận (không phải vắng) thì agent làm thay thay vì chờ (FR-11.9).
+            "agentFallback", new Flag(),
             "dueInHours", new Int(HOURS_MIN, HOURS_MAX, null));
 
     /** Menu loại bước v1, theo thứ tự web hiện. */

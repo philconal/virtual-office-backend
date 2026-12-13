@@ -24,7 +24,9 @@ public class Requirements {
     /** {@code steps} là các bước của phiên bản đã ghim; {@code history} là lịch sử bước, cũ trước (FR-3.2). */
     public record Requirement(UUID id, UUID teamId, String teamName, String title, String body, String status, int stepIndex,
             UUID workflowVersionId, List<Step> steps, List<Map<String, Object>> history, UUID createdBy,
-            OffsetDateTime createdAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt, Map<String, Object> plan, int rejections) { }
+            OffsetDateTime createdAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt, Map<String, Object> plan, int rejections,
+            // Người thật của bước hiện tại (FR-11.8): trạng thái sống + cổng của bước ({@code gate}); null khi bước không cần người.
+            Map<String, Object> person) { }
 
     private static final TypeReference<List<Step>> STEPS = new TypeReference<>() { };
     private static final TypeReference<List<Map<String, Object>>> HISTORY = new TypeReference<>() { };
@@ -33,7 +35,11 @@ public class Requirements {
     private static final String SELECT = """
             SELECT r.id, r.team_id, t.name AS team_name, r.title, r.body, r.status, r.step_index, r.workflow_version_id,
               CAST(v.steps AS text) AS steps, CAST(r.history AS text) AS history, r.created_by, r.created_at, r.updated_at, r.finished_at,
-              CAST(r.plan AS text) AS plan, r.rejections
+              CAST(r.plan AS text) AS plan, r.rejections,
+              (SELECT CAST(jsonb_build_object('agent', a.slug, 'name', l.display_name, 'availability', coalesce(s.availability, 'unknown'),
+                        'busyUntil', s.busy_until, 'gate', r.step_state->'person') AS text)
+               FROM agents a JOIN person_links l ON l.agent_id = a.id AND l.consent = 'accepted' LEFT JOIN person_status s ON s.agent_id = a.id
+               WHERE a.workspace_id = r.workspace_id AND a.slug = r.step_state->'person'->>'agent') AS person
             FROM requirements r JOIN teams t ON t.id = r.team_id JOIN workflow_versions v ON v.id = r.workflow_version_id
             WHERE r.workspace_id = ?""";
 
@@ -120,6 +126,7 @@ public class Requirements {
                 json.readValue(rs.getString("history"), HISTORY), rs.getObject("created_by", UUID.class),
                 rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class),
                 rs.getObject("finished_at", OffsetDateTime.class),
-                rs.getString("plan") == null ? null : json.readValue(rs.getString("plan"), PLAN), rs.getInt("rejections"));
+                rs.getString("plan") == null ? null : json.readValue(rs.getString("plan"), PLAN), rs.getInt("rejections"),
+                rs.getString("person") == null ? null : json.readValue(rs.getString("person"), PLAN));
     }
 }

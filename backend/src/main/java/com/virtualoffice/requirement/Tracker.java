@@ -34,14 +34,15 @@ public class Tracker {
             "agent_stalled", "Agent mất kết nối giữa chừng (task phải chạy lại)",
             "meeting_turn_waiting", "Lượt họp chờ quá 15 phút vì agent đang bận",
             "approval_waiting", "Chờ owner duyệt \"Hỏi trước\" quá 4 giờ",
-            "budget", "Workspace đã hết hạn mức tháng");
+            "budget", "Workspace đã hết hạn mức tháng",
+            "person_unavailable", "Người thật cần cho bước chưa sẵn sàng quá hạn bước");
 
     /**
      * Mọi vấn đề hiện có: (yêu cầu, phần việc hoặc null, loại, mô tả ngắn). Chỉ yêu cầu đang chạy hoặc chờ owner; yêu cầu đã
      * kết thúc thì cảnh báo của nó tự đóng ở lượt quét sau.
      */
     private static final String PROBLEMS = """
-            WITH live AS (SELECT id, workspace_id, step_state FROM requirements WHERE status IN ('active', 'waiting_owner'))
+            WITH live AS (SELECT id, workspace_id, step_state FROM requirements WHERE status IN ('active', 'waiting_owner', 'waiting_person'))
             SELECT l.id AS requirement_id, p.id AS part_id, 'part_failed' AS kind,
               '"' || p.title || '" (' || coalesce(a.slug, '?') || '): ' || p.status AS detail
             FROM live l JOIN requirement_parts p ON p.requirement_id = l.id LEFT JOIN agents a ON a.id = p.agent_id
@@ -50,7 +51,7 @@ public class Tracker {
             SELECT l.id, p.id, 'part_overdue', '"' || p.title || '" (' || coalesce(a.slug, '?') || ') quá hạn từ '
               || to_char(p.due_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC'
             FROM live l JOIN requirement_parts p ON p.requirement_id = l.id LEFT JOIN agents a ON a.id = p.agent_id
-            WHERE p.status = 'running' AND p.due_at < now()
+            WHERE p.status IN ('running', 'waiting_person') AND p.due_at < now()
             UNION ALL
             SELECT DISTINCT ON (l.id, p.id) l.id, p.id, 'agent_stalled', coalesce(a.slug, '?') || ' mất heartbeat, task đang chờ chạy lại'
             FROM live l JOIN tasks t ON t.requirement_id = l.id JOIN agent_executions e ON e.task_id = t.id
@@ -67,6 +68,12 @@ public class Tracker {
             FROM live l JOIN tasks t ON t.requirement_id = l.id JOIN agent_executions e ON e.task_id = t.id
               JOIN agent_approvals ap ON ap.execution_id = e.id JOIN agents a ON a.id = t.agent_id
             WHERE ap.status = 'pending' AND ap.created_at < now() - interval '4 hours'
+            UNION ALL
+            SELECT r.id, NULL, 'person_unavailable', (r.step_state->'person'->>'agent') || ' ' || coalesce(r.step_state->'person'->>'availability', '?')
+              || ' từ ' || to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC'
+            FROM requirements r JOIN workflow_versions v ON v.id = r.workflow_version_id
+            WHERE r.status = 'waiting_person' AND v.steps->r.step_index->'options'->>'dueInHours' IS NOT NULL
+              AND r.updated_at < now() - make_interval(hours => (v.steps->r.step_index->'options'->>'dueInHours')::int)
             UNION ALL
             SELECT l.id, NULL, 'budget', 'Đã dùng ' || s.spent || ' / ' || w.monthly_budget_usd || ' USD tháng này'
             FROM live l JOIN workspaces w ON w.id = l.workspace_id
