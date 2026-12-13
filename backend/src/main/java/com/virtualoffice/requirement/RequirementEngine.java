@@ -452,7 +452,7 @@ public class RequirementEngine {
                 FROM meetings WHERE requirement_id = ? AND status = 'ended' AND summary IS NOT NULL ORDER BY started_at""")
                 .param(r.id()).query(String.class).list();
         boolean software = "software".equals(r.step().options() == null ? null : r.step().options().get("template"));
-        return conversation(r.id()) + (meetings.isEmpty() ? "" : "\n\n" + String.join("\n\n", meetings))
+        return conversation(r.id()) + (meetings.isEmpty() ? "" : "\n\n" + String.join("\n\n", meetings)) + rosterSection(r)
                 + (software ? "\n\nĐây là plan kỹ thuật: architecture (không null), branches và tasks phải có nội dung."
                         : "\n\narchitecture để null nếu yêu cầu không phải phần mềm.");
     }
@@ -766,7 +766,7 @@ public class RequirementEngine {
         setPersonState(r, "waiting_owner", gate, "person_unavailable", Map.of("agent", agent, "availability", availability));
         String id = r.id().toString();
         String ask = "Bước \"" + r.step().label() + "\" của yêu cầu \"" + r.title() + "\" cần " + person.get().name() + " (agent " + agent
-                + ") nhưng người đó đang " + availability + ". Chờ, làm không có họ, hoặc reply tin này với agent của người thay.";
+                + ") nhưng người đó đang " + MorningReport.AVAILABILITY.getOrDefault(availability, availability) + ". Chờ, làm không có họ, hoặc reply tin này với agent của người thay.";
         message(r.id(), "out", null, r.leader(), "question", ask, null);
         telegram.sendToOwners(r.workspaceId(), ask, List.of(List.of(new Telegram.Button("Chờ", "n:" + id + ":w"),
                 new Telegram.Button("Làm không có họ", "n:" + id + ":x"))), Map.of("requirementId", id, "kind", "person"));
@@ -879,9 +879,15 @@ public class RequirementEngine {
         return lines.isEmpty() ? "(chưa có phần việc nào)" : String.join("\n", lines);
     }
 
-    private String splitContext(Current r, List<String> issues) {
-        var roster = new StringBuilder("\n\n" + planText(r) + "\n\nNgười trong nhóm (agent: vai trò):\n- " + r.leader() + ": leader");
+    // Leader có thể dẫn nhiều nhóm (config teams của task gộp hết), nên đầu vào phải nói rõ nhóm của chính yêu cầu này.
+    private String rosterSection(Current r) {
+        var roster = new StringBuilder("\n\nNgười trong nhóm (agent: vai trò):\n- " + r.leader() + ": leader");
         for (var m : teams.roster(r.teamId())) roster.append("\n- ").append(m.slug()).append(": ").append(m.role());
+        return roster.toString();
+    }
+
+    private String splitContext(Current r, List<String> issues) {
+        var roster = "\n\n" + planText(r) + rosterSection(r);
         if (issues == null) return roster + "\n\nChia plan thành phần việc, mỗi phần giao một người (agent hoặc role).";
         return roster + "\n\nKết quả hiện tại:\n" + partResults(r) + "\n\nCần xử lý:\n" + numbered(issues)
                 + "\n\nQuyết định: trả các phần cần làm lại (mỗi phần giao một người), hoặc parts rỗng để chấp nhận kết quả hiện tại.";

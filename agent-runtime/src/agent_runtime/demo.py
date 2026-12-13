@@ -85,6 +85,28 @@ def _members(config) -> list[dict]:
     return list(seen.values())
 
 
+ROSTER_HEADER = "Người trong nhóm (agent: vai trò):"
+PARTS_HEADER = "Kết quả các phần việc:"
+
+
+def _roster(text: str) -> list[dict]:
+    """Người làm (trừ leader) của đúng nhóm yêu cầu, theo mục roster Spring ghi vào đầu vào; config["teams"] gộp mọi nhóm
+    leader dẫn nên không dùng được. Chỉ đọc khối dòng liền sau tiêu đề để không nhầm dòng "- ..." của mục khác."""
+    if ROSTER_HEADER not in text:
+        return []
+    block = text.split(ROSTER_HEADER, 1)[1].lstrip("\n").split("\n\n", 1)[0]
+    return [{"slug": s, "name": s, "role": role} for s, role in re.findall(r"^- ([\w-]+): (.+)$", block, re.M) if role != "leader"]
+
+
+def _part_results(text: str) -> list[dict]:
+    """Phần việc thật của yêu cầu, theo dòng "- tiêu đề (agent, trạng thái): kết quả" mà Spring liệt kê (partResults)."""
+    if PARTS_HEADER not in text:
+        return []
+    block = text.split(PARTS_HEADER, 1)[1]
+    return [{"title": t, "agent": "" if a == "?" else a, "status": st, "result": res or "Demo: đã xong."}
+            for t, a, st, res in re.findall(r"^- (.+?) \(([\w-]+|\?), (\w+)\): (.*)$", block, re.M)]
+
+
 def scripted(schema: str, config: dict, text: str) -> dict:
     """Kết quả cố định, đúng schema cho task điều phối (NFR-9): chạy hết quy trình không cần LLM. Không giữ trạng thái: clarify
     hỏi một câu ở vòng đầu, vòng sau đầu vào đã chứa câu hỏi đó (Spring đưa hỏi đáp trước vào đầu vào) thì báo đã rõ."""
@@ -103,11 +125,9 @@ def scripted(schema: str, config: dict, text: str) -> dict:
         return {"summary": f"Demo: plan mẫu. {NOTE}", "details": "Chia việc theo vai trò, mỗi người một phần.",
                 "architecture": "Demo: một service mới gọi API bên ngoài, giữ nguyên luồng cũ làm dự phòng." if technical else None,
                 "branches": ["feature/demo"] if technical else [],
-                "tasks": [f"Phần của {m.get('name')}" for m in members] or ["Phần việc chính"]}
+                "tasks": [f"Phần của {m.get('name')}" for m in _roster(text) or members] or ["Phần việc chính"]}
     if schema == "split":
-        # Đầu vào liệt kê đúng nhóm của yêu cầu; config["teams"] gộp mọi nhóm leader dẫn nên chỉ là đường lùi.
-        roster = re.findall(r"^- ([\w-]+): (.+)$", text.split("Người trong nhóm (agent: vai trò):", 1)[1], re.M) if "Người trong nhóm (agent: vai trò):" in text else []
-        crew = [{"slug": s, "name": s, "role": role} for s, role in roster if role != "leader"] or members
+        crew = _roster(text) or members
         return {"parts": [{"title": f"Phần của {m.get('name')}", "details": "Demo: làm phần việc theo vai trò.",
                            "role": m.get("role"), "agent": m.get("slug"), "dueInHours": 4, "needsPerson": False}
                           for m in crew]}
@@ -119,9 +139,11 @@ def scripted(schema: str, config: dict, text: str) -> dict:
             return {"action": "drop", "agent": None, "reason": "Demo: phần việc lỗi, bỏ để đi tiếp tới báo cáo."}
         return {"action": "wait", "agent": None, "reason": "Demo: chờ thêm."}
     if schema == "report":
+        # Báo cáo kể phần việc đã thật sự có; không có danh sách đó mới đoán theo người trong nhóm.
         return {"summary": f"Demo: yêu cầu đã xong. {NOTE}", "unfinished": [],
-                "parts": [{"title": f"Phần của {m.get('name')}", "agent": m.get("slug") or "", "status": "completed",
-                           "result": "Demo: đã xong."} for m in members]}
+                "parts": _part_results(text) or [{"title": f"Phần của {m.get('name')}", "agent": m.get("slug") or "",
+                                                  "status": "completed", "result": "Demo: đã xong."}
+                                                 for m in _roster(text) or members]}
     if schema == "noop":
         return {"ok": True}
     raise ValueError(f"không có kịch bản demo cho schema {schema}")

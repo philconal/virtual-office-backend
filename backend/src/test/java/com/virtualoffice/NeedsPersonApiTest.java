@@ -139,7 +139,7 @@ class NeedsPersonApiTest extends IntegrationTest {
         UUID id = clarifyNeedingPerson(Map.of());
         assertThat(status(id)).isEqualTo("waiting_owner");
         assertThat(JsonPath.<List<String>>read(call(HttpMethod.GET, "/api/requirements/" + id + "/messages", null).getBody(), "$[*].text"))
-                .anySatisfy(t -> assertThat(t).contains("Người plead", "out_of_office", "người thay"));
+                .anySatisfy(t -> assertThat(t).contains("Người plead", "nghỉ phép", "người thay"));
         assertThat(decide(id, "WAIT", null).getStatusCode().value()).isEqualTo(200);
         assertThat(decide(id, "WITHOUT", null).getStatusCode().value()).isEqualTo(409); // đã có người quyết định
         assertThat(status(id)).isEqualTo("waiting_person");
