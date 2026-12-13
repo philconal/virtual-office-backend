@@ -23,6 +23,11 @@ public class Permissions {
         if (!u.role().equals("owner")) throw denied();
     }
 
+    /** Owner, hoặc chính người đã tạo ra thứ đang thao tác (vd huỷ yêu cầu mình giao). */
+    public void requireOwnerOrCreator(CurrentUser u, UUID createdBy) {
+        if (!u.userId().equals(createdBy)) requireOwner(u);
+    }
+
     public void requireCancel(CurrentUser u, UUID taskId) {
         if (!startedBy(u, taskId)) requireOwner(u);
     }
