@@ -164,7 +164,8 @@ class PeopleApiTest extends IntegrationTest {
 
         // Một agent một người; một người một agent mỗi workspace.
         assertThat(link("coding", conn, "bob@corp.test", login()).getStatusCode().value()).isEqualTo(409);
-        String other = db.sql("SELECT slug FROM agents WHERE slug <> 'coding' AND archived_at IS NULL LIMIT 1").query(String.class).single();
+        // Lấy agent khác qua API để đúng workspace của admin: test khác tạo thêm workspace có agent riêng.
+        String other = JsonPath.<List<String>>read(get("/api/agents", login()).getBody(), "$[?(@.id != 'coding')].id").getFirst();
         assertThat(link(other, conn, "alice@corp.test", login()).getStatusCode().value()).isEqualTo(409);
         assertThat(link(other, conn, "nobody@corp.test", login()).getStatusCode().value()).isEqualTo(404);
 
