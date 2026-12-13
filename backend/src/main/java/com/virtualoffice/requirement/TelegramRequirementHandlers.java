@@ -42,6 +42,71 @@ class TelegramRequirementHandlers {
     }
 
     /**
+     * Nút dưới tin plan ({@code p:<id>:<lần gửi>:<a|r|c|m|x>}) và reply bằng lời vào tin plan (góp ý) hoặc tin "làm tiếp thế
+     * nào" (sửa yêu cầu). Quyết định đến sau nhận "đã có người quyết định" (FR-6.3).
+     */
+    @Component
+    @Order(15)
+    static class PlanDecision implements TelegramHandler {
+        private final RequirementEngine engine;
+        private final Telegram telegram;
+
+        PlanDecision(RequirementEngine engine, Telegram telegram) {
+            this.engine = engine;
+            this.telegram = telegram;
+        }
+
+        @Override
+        public boolean handle(Inbound in) {
+            if (in.callbackData() != null && in.callbackData().startsWith("p:")) {
+                String[] p = in.callbackData().split(":");
+                if (p.length != 4) return false;
+                if (p[3].equals("c")) {
+                    telegram.reply(in, "Reply vào tin plan với góp ý của bạn.", null, null);
+                    return true;
+                }
+                var d = switch (p[3]) {
+                    case "a" -> RequirementEngine.Decision.APPROVE;
+                    case "r" -> RequirementEngine.Decision.REJECT;
+                    case "m" -> RequirementEngine.Decision.RESTART;
+                    case "x" -> RequirementEngine.Decision.CANCEL;
+                    default -> null;
+                };
+                if (d == null) return false;
+                UUID id;
+                int attempt;
+                try {
+                    id = UUID.fromString(p[1]);
+                    attempt = Integer.parseInt(p[2]);
+                } catch (IllegalArgumentException e) {
+                    return false;
+                }
+                respond(in, engine.decide(in.workspaceId(), id, in.userId(), d, null, "telegram", attempt), d);
+                return true;
+            }
+            Object kind = in.ref().get("kind");
+            if (in.text() == null || !(in.ref().get("requirementId") instanceof String id) || !("plan".equals(kind) || "plan_stuck".equals(kind)))
+                return false;
+            var d = "plan".equals(kind) ? RequirementEngine.Decision.COMMENT : RequirementEngine.Decision.REVISE;
+            Integer attempt = in.ref().get("attempt") instanceof Number n ? n.intValue() : null;
+            respond(in, engine.decide(in.workspaceId(), UUID.fromString(id), in.userId(), d, in.text().strip(), "telegram", attempt), d);
+            return true;
+        }
+
+        private void respond(Inbound in, RequirementEngine.Answer a, RequirementEngine.Decision d) {
+            telegram.reply(in, a != RequirementEngine.Answer.OK ? "Đã có người quyết định, hoặc yêu cầu không còn chờ quyết định này."
+                    : switch (d) {
+                        case APPROVE -> "Đã duyệt plan.";
+                        case REJECT -> "Đã từ chối plan, leader sẽ viết lại.";
+                        case COMMENT -> "Đã gửi góp ý, leader sẽ viết lại plan.";
+                        case RESTART -> "Nhóm sẽ họp lại từ đầu.";
+                        case REVISE -> "Đã ghi yêu cầu sửa, leader sẽ viết lại plan.";
+                        case CANCEL -> "Đã huỷ yêu cầu.";
+                    }, null, null);
+        }
+    }
+
+    /**
      * {@code /new <nhóm> <nội dung>} (FR-3.1, FR-9.5). Tên nhóm có thể có dấu cách, nên lấy nhóm có tên dài nhất khớp đầu
      * câu (không phân biệt hoa thường). Kiểm nhóm đủ người trước khi tạo: lỗi trong {@link Requirements#create} (transaction
      * chung với update) sẽ huỷ cả tin trả lời, owner không biết vì sao.

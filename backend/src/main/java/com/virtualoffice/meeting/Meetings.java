@@ -77,7 +77,8 @@ public class Meetings {
     }
 
     public Optional<Meeting> lockForStep(UUID requirementId, int stepIndex) {
-        return db.sql(SELECT + " WHERE requirement_id = ? AND step_index = ? FOR UPDATE").params(requirementId, stepIndex)
+        // Mới nhất: bước họp có thể chạy lại (owner chọn "làm lại từ họp", VIRT-62), cuộc họp cũ đã kết thúc vẫn còn đó.
+        return db.sql(SELECT + " WHERE requirement_id = ? AND step_index = ? ORDER BY started_at DESC, id LIMIT 1 FOR UPDATE").params(requirementId, stepIndex)
                 .query(this::meeting).optional();
     }
 

@@ -84,6 +84,28 @@ class RequirementController {
         return requirements.messages(cu.workspaceId(), id);
     }
 
+    record DecisionIn(@NotNull RequirementEngine.Decision decision, @Size(max = 4000) String text) {
+        DecisionIn {
+            text = text == null ? null : text.strip();
+        }
+    }
+
+    /** Owner duyệt/từ chối/góp ý plan trên web (FR-6.3), hoặc chọn cách làm tiếp khi plan bị từ chối quá số lần (FR-6.5). */
+    @PostMapping("/api/requirements/{id}/plan/decision")
+    Requirements.Requirement decide(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id, @Valid @RequestBody DecisionIn in) {
+        var cu = CurrentUser.from(jwt, workspaces);
+        permissions.requireOwner(cu);
+        if ((in.decision() == RequirementEngine.Decision.COMMENT || in.decision() == RequirementEngine.Decision.REVISE)
+                && (in.text() == null || in.text().isEmpty()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "text: cần nội dung góp ý");
+        switch (engine.decide(cu.workspaceId(), id, cu.userId(), in.decision(), in.text(), "web", null)) {
+            case NOT_FOUND -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no requirement " + id);
+            case NOT_WAITING -> throw new ResponseStatusException(HttpStatus.CONFLICT, "Plan không chờ quyết định này (đã có người quyết định?)");
+            case OK -> { }
+        }
+        return requirements.get(cu.workspaceId(), id);
+    }
+
     @PostMapping("/api/requirements/{id}/cancel")
     Requirements.Requirement cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         var cu = CurrentUser.from(jwt, workspaces);
