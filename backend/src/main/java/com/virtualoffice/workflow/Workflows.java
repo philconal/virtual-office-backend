@@ -1,5 +1,6 @@
 package com.virtualoffice.workflow;
 
+import com.virtualoffice.team.Teams;
 import com.virtualoffice.workflow.WorkflowSteps.Step;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -85,6 +86,14 @@ public class Workflows {
         // Khoá dòng quy trình để hai lần lưu cùng lúc nhận số phiên bản liên tiếp thay vì đụng UNIQUE.
         db.sql("SELECT id FROM workflows WHERE id = ? AND workspace_id = ? AND archived_at IS NULL FOR UPDATE")
                 .params(id, ws).query(UUID.class).optional().orElseThrow(() -> notFound(id));
+        // Phiên bản mới thành phiên bản mọi nhóm đang dùng quy trình này chạy: nhóm thiếu người cho bước mới (vd thêm review(QA)
+        // mà nhóm không có QA) thì yêu cầu kế tiếp của nhóm bị 400, nên chặn ngay lúc lưu, chỉ đúng nhóm và bước.
+        for (var team : db.sql("SELECT id, name FROM teams WHERE workflow_id = ? AND archived_at IS NULL ORDER BY name").param(id).query().listOfRows()) {
+            var roles = db.sql("""
+                    SELECT a.role FROM team_members m JOIN agents a ON a.id = m.agent_id
+                    WHERE m.team_id = ? AND a.archived_at IS NULL""").param(team.get("id")).query(String.class).list();
+            Teams.requireStaffed(steps, roles, "nhóm \"" + team.get("name") + "\": ");
+        }
         int next = db.sql("SELECT max(version) + 1 FROM workflow_versions WHERE workflow_id = ?").param(id).query(Integer.class).single();
         db.sql("UPDATE workflows SET name = ? WHERE id = ?").params(name, id).update();
         insertVersion(id, next, steps, user);

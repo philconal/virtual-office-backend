@@ -78,6 +78,18 @@ public class Requirements {
         return get(ws, id);
     }
 
+    /** Một dòng hội thoại yêu cầu; {@code author} là slug leader (tin ra) hoặc tên owner (tin vào). */
+    public record Message(UUID id, String direction, String kind, String text, UUID authorUserId, String author, OffsetDateTime createdAt) { }
+
+    /** Hội thoại owner ↔ leader của yêu cầu, cũ trước (FR-3.4); 404 nếu yêu cầu không thuộc workspace. */
+    public List<Message> messages(UUID ws, UUID id) {
+        get(ws, id);
+        return db.sql("""
+                SELECT m.id, m.direction, m.kind, m.text, m.author_user_id, coalesce(a.slug, u.display_name) AS author, m.created_at
+                FROM requirement_messages m LEFT JOIN agents a ON a.id = m.author_agent_id LEFT JOIN users u ON u.id = m.author_user_id
+                WHERE m.requirement_id = ? ORDER BY m.created_at, m.id""").param(id).query(Message.class).list();
+    }
+
     public List<Requirement> list(UUID ws) {
         return db.sql(SELECT + " ORDER BY r.created_at DESC, r.id DESC LIMIT 200").param(ws).query(this::requirement).list();
     }

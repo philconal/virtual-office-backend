@@ -1,0 +1,113 @@
+package com.virtualoffice.requirement;
+
+import com.virtualoffice.team.Teams;
+import com.virtualoffice.telegram.Telegram;
+import com.virtualoffice.telegram.TelegramHandler;
+import com.virtualoffice.workflow.WorkflowSteps;
+import com.virtualoffice.workflow.Workflows;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.core.annotation.Order;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+/** Tin vào Telegram cho yêu cầu (FR-9.5): trả lời câu hỏi làm rõ và {@code /new}. Chỉ owner đã liên kết tới được đây (FR-9.3). */
+class TelegramRequirementHandlers {
+    private TelegramRequirementHandlers() { }
+
+    /** Owner reply vào câu hỏi làm rõ của bot: ref của tin đó mang requirementId + vòng hỏi. */
+    @Component
+    @Order(10)
+    static class ClarifyReply implements TelegramHandler {
+        private final RequirementEngine engine;
+        private final Telegram telegram;
+
+        ClarifyReply(RequirementEngine engine, Telegram telegram) {
+            this.engine = engine;
+            this.telegram = telegram;
+        }
+
+        @Override
+        public boolean handle(Inbound in) {
+            if (in.text() == null || !"clarify".equals(in.ref().get("kind")) || !(in.ref().get("requirementId") instanceof String id))
+                return false;
+            Integer round = in.ref().get("round") instanceof Number n ? n.intValue() : null;
+            var result = engine.answer(in.workspaceId(), UUID.fromString(id), in.userId(), in.text().strip(), "telegram", in.messageId(), round);
+            telegram.reply(in, result == RequirementEngine.Answer.OK
+                    ? "Đã ghi câu trả lời, leader sẽ xem lại yêu cầu."
+                    : "Câu hỏi này đã có người trả lời hoặc yêu cầu không còn chờ trả lời.", null, null);
+            return true;
+        }
+    }
+
+    /**
+     * {@code /new <nhóm> <nội dung>} (FR-3.1, FR-9.5). Tên nhóm có thể có dấu cách, nên lấy nhóm có tên dài nhất khớp đầu
+     * câu (không phân biệt hoa thường). Kiểm nhóm đủ người trước khi tạo: lỗi trong {@link Requirements#create} (transaction
+     * chung với update) sẽ huỷ cả tin trả lời, owner không biết vì sao.
+     */
+    @Component
+    @Order(20)
+    static class NewRequirement implements TelegramHandler {
+        static final String USAGE = "Cách giao yêu cầu: /new <tên nhóm> <nội dung>. Dòng đầu của nội dung là tiêu đề.";
+
+        private final Requirements requirements;
+        private final RequirementEngine engine;
+        private final Teams teams;
+        private final Workflows workflows;
+        private final Telegram telegram;
+        private final JdbcClient db;
+
+        NewRequirement(Requirements requirements, RequirementEngine engine, Teams teams, Workflows workflows, Telegram telegram, JdbcClient db) {
+            this.requirements = requirements;
+            this.engine = engine;
+            this.teams = teams;
+            this.workflows = workflows;
+            this.telegram = telegram;
+            this.db = db;
+        }
+
+        @Override
+        public boolean handle(Inbound in) {
+            if (in.text() == null || !(in.text().equals("/new") || in.text().startsWith("/new ") || in.text().startsWith("/new\n")))
+                return false;
+            String rest = in.text().substring(4).strip();
+            var all = db.sql("SELECT id, name, workflow_id FROM teams WHERE workspace_id = ? AND archived_at IS NULL ORDER BY name")
+                    .param(in.workspaceId()).query().listOfRows();
+            Map<String, Object> team = null;
+            String lower = rest.toLowerCase(Locale.ROOT);
+            for (var t : all) {
+                String name = ((String) t.get("name")).toLowerCase(Locale.ROOT);
+                boolean match = lower.startsWith(name) && (lower.length() == name.length() || Character.isWhitespace(lower.charAt(name.length())));
+                if (match && (team == null || name.length() > ((String) team.get("name")).length())) team = t;
+            }
+            if (team == null) {
+                var names = all.stream().map(t -> (String) t.get("name")).toList();
+                telegram.reply(in, (rest.isEmpty() ? "" : "Không tìm thấy nhóm. ") + USAGE
+                        + (names.isEmpty() ? "\nWorkspace chưa có nhóm nào." : "\nCác nhóm: " + String.join(", ", names)), null, null);
+                return true;
+            }
+            String content = rest.substring(((String) team.get("name")).length()).strip();
+            if (content.isEmpty() || content.length() > 20000) {
+                telegram.reply(in, content.isEmpty() ? USAGE : "Nội dung tối đa 20000 ký tự.", null, null);
+                return true;
+            }
+            UUID teamId = (UUID) team.get("id");
+            try {
+                Teams.requireStaffed(workflows.get(in.workspaceId(), (UUID) team.get("workflow_id")).steps(),
+                        teams.roster(teamId).stream().map(Teams.RosterEntry::role).toList());
+            } catch (WorkflowSteps.InvalidStep e) {
+                telegram.reply(in, "Nhóm chưa chạy được quy trình: " + e.getReason(), null, null);
+                return true;
+            }
+            String firstLine = content.lines().findFirst().orElse(content).strip();
+            String title = firstLine.length() <= 200 ? firstLine : firstLine.substring(0, 199) + "…";
+            var r = requirements.create(in.workspaceId(), in.userId(), teamId, title, content);
+            // FR-9.6: hội thoại yêu cầu ghi rõ owner nào giao, qua kênh nào.
+            engine.message(r.id(), "in", in.userId(), null, "note", "Giao yêu cầu qua Telegram", in.messageId());
+            telegram.reply(in, "Đã giao yêu cầu \"" + title + "\" cho nhóm " + team.get("name") + ".", null,
+                    Map.of("requirementId", r.id().toString()));
+            return true;
+        }
+    }
+}

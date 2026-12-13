@@ -240,12 +240,11 @@ class RequirementApiTest extends IntegrationTest {
     }
 
     @Test void staffingIsRecheckedWhenRequirementStarts() {
-        String wf = workflow(List.of(step("p", "plan"), step("r", "report")));
+        String wf = workflow(List.of(Map.of("id", "m", "type", "meeting", "label", "Họp", "options", Map.of("roles", List.of("Dev"))),
+                step("r", "report")));
         String t = team(wf);
-        // Sửa quy trình sau khi lưu nhóm không bị kiểm lại theo nhóm (VIRT-56); lúc tạo yêu cầu thì phải kiểm.
-        var put = call(HttpMethod.PUT, "/api/workflows/" + wf, Map.of("name", "Flow", "steps", List.of(
-                Map.of("id", "m", "type", "meeting", "label", "Họp", "options", Map.of("roles", List.of("QA"))), step("r", "report"))), owner);
-        assertThat(put.getStatusCode().value()).as(put.getBody()).isEqualTo(200);
+        // Lưu quy trình đã kiểm theo nhóm (VIRT-61), nhưng thành viên có thể bị lưu trữ sau đó: lúc tạo yêu cầu phải kiểm lại.
+        db.sql("UPDATE agents SET archived_at = now() WHERE workspace_id = ? AND slug = 'rdev'").param(ws).update();
         var res = create(t, owner);
         assertThat(res.getStatusCode().value()).isEqualTo(400);
         assertThat(JsonPath.<String>read(res.getBody(), "$.stepId")).isEqualTo("m");
