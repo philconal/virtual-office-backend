@@ -97,8 +97,12 @@ def scripted(schema: str, config: dict, text: str) -> dict:
     if schema == "meeting_close":
         return {"summary": f"Demo: nhóm thống nhất hướng làm. {NOTE}", "decisions": ["Làm theo plan đã bàn"], "needMoreRounds": False}
     if schema == "plan":
+        # Spring đòi plan kỹ thuật (quy trình Software feature) có kiến trúc và nhánh; plan nghiệp vụ để null/rỗng.
+        technical = "plan kỹ thuật" in text
         return {"summary": f"Demo: plan mẫu. {NOTE}", "details": "Chia việc theo vai trò, mỗi người một phần.",
-                "architecture": None, "branches": [], "tasks": [f"Phần của {m.get('name')}" for m in members] or ["Phần việc chính"]}
+                "architecture": "Demo: một service mới gọi API bên ngoài, giữ nguyên luồng cũ làm dự phòng." if technical else None,
+                "branches": ["feature/demo"] if technical else [],
+                "tasks": [f"Phần của {m.get('name')}" for m in members] or ["Phần việc chính"]}
     if schema == "split":
         return {"parts": [{"title": f"Phần của {m.get('name')}", "details": "Demo: làm phần việc theo vai trò.",
                            "role": m.get("role"), "agent": m.get("slug"), "dueInHours": 4, "needsPerson": False}
