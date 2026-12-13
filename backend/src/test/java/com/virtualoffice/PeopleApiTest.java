@@ -26,7 +26,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.client.HttpClientErrorException;
 
-@TestPropertySource(properties = {"app.public-api-url=https://api.test", "app.web-url=https://office.test/"})
+@TestPropertySource(properties = {"app.public-api-url=https://api.test", "app.web-url=https://office.test/",
+        "app.people-fake=true"})
 class PeopleApiTest extends IntegrationTest {
     static final String TENANT = "11111111-1111-1111-1111-111111111111";
     static final String ALICE = "aaaaaaaa-0000-0000-0000-000000000001";
@@ -59,6 +60,23 @@ class PeopleApiTest extends IntegrationTest {
             lastVerifier = verifier;
             return new SignedIn(signInTenant, signInObject, lastNonce);
         }
+
+        volatile boolean presenceDown;
+        volatile Map<String, Presence> presence = Map.of();
+        volatile Map<String, List<BusySlot>> calendar = Map.of();
+        final java.util.concurrent.atomic.AtomicInteger presenceCalls = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger calendarCalls = new java.util.concurrent.atomic.AtomicInteger();
+
+        public Map<String, Presence> presences(App app, List<String> ids) {
+            presenceCalls.incrementAndGet();
+            if (presenceDown) throw new IllegalStateException("graph down");
+            return presence;
+        }
+
+        public Map<String, List<BusySlot>> schedules(App app, List<String> emails, java.time.Instant from, java.time.Instant to) {
+            calendarCalls.incrementAndGet();
+            return calendar;
+        }
     }
 
     @TestConfiguration
@@ -69,9 +87,13 @@ class PeopleApiTest extends IntegrationTest {
     @Autowired StubMicrosoft stub;
     @Autowired Crypto crypto;
     @Autowired TokenService tokens;
+    @Autowired com.virtualoffice.people.PersonPoller poller;
 
     @BeforeEach @AfterEach void clean() {
         stub.badSecret = false;
+        stub.presenceDown = false;
+        stub.presence = Map.of();
+        stub.calendar = Map.of();
         stub.signInTenant = TENANT;
         stub.signInObject = ALICE;
         db.sql("DELETE FROM person_links").update();
@@ -225,5 +247,81 @@ class PeopleApiTest extends IntegrationTest {
     @Test void forgedStateIsRejected() {
         var res = get("/api/people/consent/callback?code=x&state=not-a-real-state", null);
         assertThat(res.getStatusCode().value()).isEqualTo(400);
+    }
+
+    private String accepted(String agent, String email) {
+        String token = consentToken(link(agent, connection(), email, login()));
+        assertThat(signIn(token, "accept", true)).endsWith("?result=accepted");
+        return token;
+    }
+
+    private Map<String, Object> status(String agent) {
+        return db.sql("""
+                SELECT s.availability, s.busy_until, s.next_busy_at FROM person_status s JOIN agents a ON a.id = s.agent_id
+                WHERE a.slug = ?""").param(agent).query().listOfRows().stream().findFirst().orElse(null);
+    }
+
+    @Test void pollerNormalizesPresenceAndCalendar() {
+        String token = accepted("coding", "alice@corp.test");
+        var now = java.time.Instant.parse("2026-12-13T09:00:00Z");
+        stub.presence = Map.of(ALICE, new MicrosoftGateway.Presence("InAMeeting", "InAMeeting", false));
+        stub.calendar = Map.of("alice@corp.test", List.of(
+                new MicrosoftGateway.BusySlot("busy", now.minusSeconds(600), now.plusSeconds(1800)),
+                new MicrosoftGateway.BusySlot("busy", now.plusSeconds(7200), now.plusSeconds(9000))));
+        poller.pollAt(now);
+        var s = status("coding");
+        assertThat(s.get("availability")).isEqualTo("in_meeting");
+        assertThat(((java.sql.Timestamp) s.get("busy_until")).toInstant()).isEqualTo(now.plusSeconds(1800));
+        assertThat(((java.sql.Timestamp) s.get("next_busy_at")).toInstant()).isEqualTo(now.plusSeconds(7200));
+
+        var list = get("/api/people/status", login());
+        assertThat(JsonPath.<String>read(list.getBody(), "$[0].agentId")).isEqualTo("coding");
+        assertThat(JsonPath.<String>read(list.getBody(), "$[0].availability")).isEqualTo("in_meeting");
+
+        // Lượt kế (chưa tới 5 phút): không gọi lịch lại, giữ giờ bận cũ còn hiệu lực.
+        int calls = stub.calendarCalls.get();
+        stub.presence = Map.of(ALICE, new MicrosoftGateway.Presence("Available", "Available", false));
+        poller.pollAt(now.plusSeconds(60));
+        assertThat(stub.calendarCalls.get()).isEqualTo(calls);
+        assertThat(status("coding").get("availability")).isEqualTo("available");
+        assertThat(status("coding").get("busy_until")).isNotNull();
+
+        // Graph lỗi → không rõ, không giữ trạng thái cũ.
+        stub.presenceDown = true;
+        poller.pollAt(now.plusSeconds(120));
+        assertThat(status("coding").get("availability")).isEqualTo("unknown");
+
+        // Tạm dừng: poller không ghi lại.
+        stub.presenceDown = false;
+        assertThat(signIn(token, "pause", true)).endsWith("?result=paused");
+        poller.pollAt(now.plusSeconds(180));
+        assertThat(status("coding")).isNull();
+        assertThat(JsonPath.<List<Object>>read(get("/api/people/status", login()).getBody(), "$")).isEmpty();
+    }
+
+    @Test void fakeProviderIsManualAndSkippedByPoller() {
+        var conn = post("/api/connections", Map.of("kind", "microsoft", "name", "Demo", "token", "-", "fake", true), login());
+        assertThat(conn.getStatusCode().value()).isEqualTo(201);
+        UUID id = UUID.fromString(JsonPath.read(conn.getBody(), "$.id"));
+        var linked = link("coding", id, "demo.person@example.com", login());
+        assertThat(JsonPath.<String>read(linked.getBody(), "$.link.consent")).isEqualTo("accepted");
+
+        var put = exchange(HttpMethod.PUT, "/api/agents/coding/person/fake-status",
+                Map.of("availability", "dnd", "busyUntil", "2026-12-13T10:00:00Z"), login(), null);
+        assertThat(put.getStatusCode().value()).isEqualTo(204);
+        assertThat(status("coding").get("availability")).isEqualTo("dnd");
+        assertThat(exchange(HttpMethod.PUT, "/api/agents/coding/person/fake-status", Map.of("availability", "nap"), login(), null)
+                .getStatusCode().value()).isEqualTo(400);
+
+        int calls = stub.presenceCalls.get();
+        poller.pollAt(java.time.Instant.now());
+        assertThat(stub.presenceCalls.get()).isEqualTo(calls);
+        assertThat(status("coding").get("availability")).isEqualTo("dnd");
+    }
+
+    @Test void fakeStatusRefusedForRealConnection() {
+        accepted("coding", "alice@corp.test");
+        assertThat(exchange(HttpMethod.PUT, "/api/agents/coding/person/fake-status", Map.of("availability", "busy"), login(), null)
+                .getStatusCode().value()).isEqualTo(409);
     }
 }

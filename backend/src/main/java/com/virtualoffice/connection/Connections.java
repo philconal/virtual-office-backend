@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -39,9 +40,11 @@ public class Connections {
     private final AnthropicGateway anthropic;
     private final MicrosoftGateway microsoft;
     private final JsonMapper json;
+    private final boolean peopleFake;
 
     Connections(JdbcClient db, Crypto crypto, GithubGateway github, AnthropicGateway anthropic, MicrosoftGateway microsoft,
-            JsonMapper json) {
+            JsonMapper json, @Value("${app.people-fake:false}") boolean peopleFake) {
+        this.peopleFake = peopleFake;
         this.db = db;
         this.crypto = crypto;
         this.github = github;
@@ -68,6 +71,16 @@ public class Connections {
                 .param("c", crypto.encrypt(json.writeValueAsString(Map.of("tenantId", app.tenantId(),
                         "clientId", app.clientId(), "clientSecret", secret))))
                 .param("m", json.writeValueAsString(Map.of("tenantId", app.tenantId(), "clientId", app.clientId())))
+                .param("u", userId).query(UUID.class).single();
+    }
+
+    public UUID createFakeMicrosoft(UUID workspaceId, UUID userId, String name) {
+        if (!peopleFake) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provider Microsoft giả chỉ bật ở môi trường dev");
+        return db.sql("""
+                INSERT INTO connections (workspace_id, kind, name, credentials, meta, created_by)
+                VALUES (:w, 'microsoft', :n, :c, CAST('{"fake": true}' AS jsonb), :u) RETURNING id""")
+                .param("w", workspaceId).param("n", name)
+                .param("c", crypto.encrypt(json.writeValueAsString(new MicrosoftGateway.App("fake", "fake", "", true))))
                 .param("u", userId).query(UUID.class).single();
     }
 

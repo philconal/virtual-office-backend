@@ -72,13 +72,16 @@ public class People {
     private final MicrosoftGateway microsoft;
     private final Crypto crypto;
     private final JsonMapper json;
+    private final PersonStatuses statuses;
 
-    People(JdbcClient db, Connections connections, MicrosoftGateway microsoft, Crypto crypto, JsonMapper json) {
+    People(JdbcClient db, Connections connections, MicrosoftGateway microsoft, Crypto crypto, JsonMapper json,
+            PersonStatuses statuses) {
         this.db = db;
         this.connections = connections;
         this.microsoft = microsoft;
         this.crypto = crypto;
         this.json = json;
+        this.statuses = statuses;
     }
 
     public Linked link(UUID workspaceId, UUID userId, String agentSlug, UUID connectionId, String email) {
@@ -87,7 +90,8 @@ public class People {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy kết nối Microsoft"));
         MicrosoftGateway.DirectoryUser person;
         try {
-            person = microsoft.findUser(app, email.strip().toLowerCase()).orElse(null);
+            person = app.fake() ? fakeUser(email.strip().toLowerCase())
+                    : microsoft.findUser(app, email.strip().toLowerCase()).orElse(null);
         } catch (RuntimeException e) {
             log.warn("Microsoft directory lookup failed: {}", e.getClass().getSimpleName());
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Không tra được danh bạ Microsoft");
@@ -108,7 +112,27 @@ public class People {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Agent đã liên kết người thật, hoặc người này đã liên kết với agent khác");
         }
+        // Provider giả (demo, chỉ bật ở dev): không có ai để đăng nhập Microsoft, coi như đã đồng ý.
+        if (app.fake())
+            db.sql("UPDATE person_links SET consent = 'accepted', consented_at = now() WHERE agent_id = ?").param(agentId).update();
         return new Linked(consentUrl(token), get(workspaceId, agentSlug));
+    }
+
+    /** Đổi trạng thái tay cho người thật của provider giả (FR-11.11). */
+    public void setFakeStatus(UUID workspaceId, String agentSlug, String availability, java.time.Instant busyUntil) {
+        UUID agentId = agentId(workspaceId, agentSlug);
+        var link = get(workspaceId, agentSlug);
+        var app = connections.microsoftApp(workspaceId, link.connectionId()).orElse(null);
+        if (app == null || !app.fake())
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Chỉ đổi tay được với kết nối Microsoft giả");
+        if (!PersonStatusMapper.STATUSES.contains(availability))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Trạng thái không hợp lệ");
+        if (!statuses.set(workspaceId, agentId, availability, null, busyUntil, null))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Người này chưa đồng ý");
+    }
+
+    private static MicrosoftGateway.DirectoryUser fakeUser(String email) {
+        return new MicrosoftGateway.DirectoryUser("fake:" + email, email, email.substring(0, Math.max(1, email.indexOf('@'))));
     }
 
     /** Link mới khi link cũ hết hạn hoặc bị mất; chỉ khi còn pending, không đổi trạng thái đồng ý. */
@@ -141,6 +165,7 @@ public class People {
         UUID agentId = agentId(workspaceId, agentSlug);
         if (db.sql("DELETE FROM person_links WHERE agent_id = ? AND workspace_id = ?").params(agentId, workspaceId).update() == 0)
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Agent chưa liên kết người thật");
+        statuses.cleared(workspaceId, agentId);
     }
 
     public ConsentPeek peek(String token) {
@@ -208,7 +233,10 @@ public class People {
                 WHERE agent_id = :a AND consent = :from AND (consent <> 'pending' OR consent_expires_at > now())""")
                 .param("to", to).param("a", r.agentId()).param("from", from).update();
         if (n == 0) return new Finished(flow.token(), "conflict");
-        if (!to.equals("accepted")) db.sql("DELETE FROM person_status WHERE agent_id = ?").param(r.agentId()).update();
+        if (!to.equals("accepted")) {
+            db.sql("DELETE FROM person_status WHERE agent_id = ?").param(r.agentId()).update();
+            statuses.cleared(r.workspaceId(), r.agentId());
+        }
         return new Finished(flow.token(), to);
     }
 

@@ -112,6 +112,19 @@ public class EventHub extends TextWebSocketHandler {
         notify("office_presence", json.writeValueAsString(Map.of("ws", workspaceId.toString(), "type", type, "payload", payload)));
     }
 
+    /**
+     * Sự kiện của agent không ghi vào workspace_events: chỉ phát cho các tab đang mở, qua cùng kênh NOTIFY với
+     * presence. Dùng cho dữ liệu không được giữ lịch sử (trạng thái người thật, NFR-5).
+     */
+    public void announceTransient(UUID workspaceId, String type, String agentSlug, Map<String, Object> payload) {
+        var m = new java.util.HashMap<String, Object>();
+        m.put("ws", workspaceId.toString());
+        m.put("type", type);
+        m.put("agent", agentSlug);
+        m.put("payload", payload);
+        notify("office_presence", json.writeValueAsString(m));
+    }
+
     private void leftIfLast(UUID workspaceId, UUID userId) {
         if (userId == null) return;
         var set = sessions.get(workspaceId);
@@ -125,6 +138,10 @@ public class EventHub extends TextWebSocketHandler {
         UUID workspaceId = UUID.fromString((String) m.get("ws"));
         String type = (String) m.get("type");
         var payload = (Map<String, Object>) m.get("payload");
+        if (m.get("agent") != null) {
+            send(workspaceId, new OfficeEvent("transient", type, (String) m.get("agent"), null, Instant.now().toString(), payload), null);
+            return;
+        }
         UUID userId = UUID.fromString((String) payload.get("userId"));
         if (type.equals("USER_LEFT"))
             present.computeIfPresent(workspaceId, (k, users) -> {
