@@ -71,7 +71,7 @@ class PlanApprovalApiTest extends IntegrationTest {
         return Map.of("id", id, "type", type, "label", "Bước " + id, "options", options);
     }
 
-    /** Nhóm với quy trình [trước..., plan, approval(maxRejections), report]; report chưa chạy được nên dừng ở đó = đã qua duyệt. */
+    /** Nhóm với quy trình [trước..., plan, approval(maxRejections), report]; tới report (task báo cáo của leader) = đã qua duyệt. */
     private void team(boolean withMeeting, int maxRejections) {
         var steps = new java.util.ArrayList<Map<String, Object>>();
         if (withMeeting) steps.add(step("m", "meeting", Map.of("roundsDefault", 1, "roundsMax", 1)));

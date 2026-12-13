@@ -26,7 +26,7 @@ public class Requirements {
             UUID workflowVersionId, List<Step> steps, List<Map<String, Object>> history, UUID createdBy,
             OffsetDateTime createdAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt, Map<String, Object> plan, int rejections,
             // Người thật của bước hiện tại (FR-11.8): trạng thái sống + cổng của bước ({@code gate}); null khi bước không cần người.
-            Map<String, Object> person) { }
+            Map<String, Object> person, Map<String, Object> report) { }
 
     private static final TypeReference<List<Step>> STEPS = new TypeReference<>() { };
     private static final TypeReference<List<Map<String, Object>>> HISTORY = new TypeReference<>() { };
@@ -39,7 +39,8 @@ public class Requirements {
               (SELECT CAST(jsonb_build_object('agent', a.slug, 'name', l.display_name, 'availability', coalesce(s.availability, 'unknown'),
                         'busyUntil', s.busy_until, 'gate', r.step_state->'person') AS text)
                FROM agents a JOIN person_links l ON l.agent_id = a.id AND l.consent = 'accepted' LEFT JOIN person_status s ON s.agent_id = a.id
-               WHERE a.workspace_id = r.workspace_id AND a.slug = r.step_state->'person'->>'agent') AS person
+               WHERE a.workspace_id = r.workspace_id AND a.slug = r.step_state->'person'->>'agent') AS person,
+              CAST(r.report AS text) AS report
             FROM requirements r JOIN teams t ON t.id = r.team_id JOIN workflow_versions v ON v.id = r.workflow_version_id
             WHERE r.workspace_id = ?""";
 
@@ -127,6 +128,7 @@ public class Requirements {
                 rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class),
                 rs.getObject("finished_at", OffsetDateTime.class),
                 rs.getString("plan") == null ? null : json.readValue(rs.getString("plan"), PLAN), rs.getInt("rejections"),
-                rs.getString("person") == null ? null : json.readValue(rs.getString("person"), PLAN));
+                rs.getString("person") == null ? null : json.readValue(rs.getString("person"), PLAN),
+                rs.getString("report") == null ? null : json.readValue(rs.getString("report"), PLAN));
     }
 }

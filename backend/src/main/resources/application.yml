@@ -18,6 +18,8 @@ app:
   # provider Microsoft giả để demo người thật (FR-11.11); chỉ bật ở dev
   people-fake: ${APP_PEOPLE_FAKE:false}
   kit-dir: ${KIT_DIR:/app/kit}
+  # tắt job báo cáo sáng theo giờ thật (test gọi MorningReport.scan với thời điểm cố định)
+  morning-report-enabled: ${APP_MORNING_REPORT_ENABLED:true}
   telegram:
     # Đổi sang server giả khi chạy thử; test luôn trỏ vào server giả, không gọi Telegram thật.
     api-base: ${TELEGRAM_API_BASE:https://api.telegram.org}

@@ -53,4 +53,21 @@ public class Workspaces {
     public void setBudget(UUID id, BigDecimal usd) {
         db.sql("UPDATE workspaces SET monthly_budget_usd = ? WHERE id = ?").params(usd, id).update();
     }
+
+    /** Giờ (0–23) và múi giờ IANA của báo cáo sáng (FR-8.6). */
+    public record Digest(int hour, String timeZone) { }
+
+    public Digest digest(UUID id) {
+        return db.sql("SELECT report_hour AS hour, report_time_zone AS time_zone FROM workspaces WHERE id = ?").param(id)
+                .query(Digest.class).single();
+    }
+
+    /** Job báo cáo đổi múi giờ trong SQL ({@code AT TIME ZONE}): tên Java nhận mà Postgres không biết thì cả lượt quét hỏng. */
+    public boolean knownTimeZone(String zone) {
+        return db.sql("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = ?)").param(zone).query(Boolean.class).single();
+    }
+
+    public void setDigest(UUID id, Digest d) {
+        db.sql("UPDATE workspaces SET report_hour = ?, report_time_zone = ? WHERE id = ?").params(d.hour(), d.timeZone(), id).update();
+    }
 }
