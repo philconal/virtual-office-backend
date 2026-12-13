@@ -153,12 +153,12 @@ class TeamApiTest extends IntegrationTest {
         assertThat(snapshot("lead")).doesNotContain("\"teams\"");
     }
 
-    @Test void memberGets403() {
+    @Test void memberReadsTeamsButCannotChangeThem() {
         String id = create("Alpha", "lead", List.of("qa"));
+        assertThat(call(HttpMethod.GET, "/api/teams", null, member).getBody()).contains("Alpha");
+        assertThat(call(HttpMethod.GET, "/api/teams/" + id, null, member).getStatusCode().value()).isEqualTo(200);
         var body = team("X", "lead", List.of("qa"), workflowId);
-        for (var res : List.of(call(HttpMethod.GET, "/api/teams", null, member),
-                call(HttpMethod.GET, "/api/teams/" + id, null, member),
-                call(HttpMethod.POST, "/api/teams", body, member),
+        for (var res : List.of(call(HttpMethod.POST, "/api/teams", body, member),
                 call(HttpMethod.PUT, "/api/teams/" + id, body, member),
                 call(HttpMethod.DELETE, "/api/teams/" + id, null, member)))
             assertThat(res.getStatusCode().value()).isEqualTo(403);
