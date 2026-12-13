@@ -35,7 +35,7 @@ public class MorningReport {
      * địa phương lùi lại, không được gửi lần hai cho cùng buổi sáng.
      */
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("HH:mm");
-    private static final Map<String, String> AVAILABILITY = Map.of("available", "sẵn sàng", "busy", "bận", "in_meeting", "đang họp",
+    static final Map<String, String> AVAILABILITY = Map.of("available", "sẵn sàng", "busy", "bận", "in_meeting", "đang họp",
             "dnd", "không làm phiền", "away", "vắng", "offline", "ngoại tuyến", "out_of_office", "nghỉ phép", "unknown", "không rõ");
     private static final String DUE = """
             (w.last_report_date IS NULL OR w.last_report_date < CAST(CAST(:now AS timestamptz) AT TIME ZONE w.report_time_zone AS date))
