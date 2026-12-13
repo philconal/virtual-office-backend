@@ -1,10 +1,12 @@
 package com.virtualoffice.task;
 
 import com.virtualoffice.agent.Agents;
+import com.virtualoffice.team.Teams;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -12,6 +14,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.json.JsonMapper;
 
 @Repository
 public class Tasks {
@@ -20,10 +23,14 @@ public class Tasks {
 
     private final JdbcClient db;
     private final Agents agents;
+    private final Teams teams;
+    private final JsonMapper json;
 
-    Tasks(JdbcClient db, Agents agents) {
+    Tasks(JdbcClient db, Agents agents, Teams teams, JsonMapper json) {
         this.db = db;
         this.agents = agents;
+        this.teams = teams;
+        this.json = json;
     }
 
     public record Status(String status, String result, String error) { }
@@ -70,9 +77,16 @@ public class Tasks {
                   'temperature', temperature, 'tools', tools, 'version', version, 'maxSteps', max_steps,
                   'delegates', (SELECT coalesce(jsonb_agg(o.slug ORDER BY o.slug), '[]') FROM agents o
                                 WHERE o.workspace_id = agents.workspace_id AND o.id <> agents.id AND o.archived_at IS NULL))
+                  || CAST(:extra AS jsonb)
                 FROM agents WHERE id = :a""")
-                .param("t", taskId).param("a", agent.id()).update();
+                .param("t", taskId).param("a", agent.id()).param("extra", json.writeValueAsString(leaderExtra(agent.id()))).update();
         return taskId;
+    }
+
+    // Leader biết nhóm mình theo vai trò (FR-1.3); agent không lead nhóm nào giữ snapshot y như trước, không có khoá teams.
+    private Map<String, Object> leaderExtra(UUID agentId) {
+        var led = teams.ledBy(agentId);
+        return led.isEmpty() ? Map.of() : Map.of("teams", led);
     }
 
     public List<TaskView> list(UUID workspaceId, String slug, int limit, Instant before, UUID beforeId) {
