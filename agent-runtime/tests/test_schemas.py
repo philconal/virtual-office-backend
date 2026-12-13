@@ -59,6 +59,8 @@ async def test_demo_scripts_follow_the_flow():
     assert json.loads((await run("meeting_close"))[-1][1]["result"])["needMoreRounds"] is False
     assert json.loads((await run("review"))[-1][1]["result"])["passed"] is True
     assert json.loads((await run("alert_decision"))[-1][1]["result"])["action"] == "wait"
+    failed = json.loads((await run("alert_decision", "Tracker cảnh báo: Phần việc lỗi hoặc bị huỷ."))[-1][1]["result"])
+    assert failed["action"] == "drop"
     business = json.loads((await run("plan"))[-1][1]["result"])
     assert business["architecture"] is None and business["branches"] == []
     software = json.loads((await run("plan", "Yêu cầu: x\n\nĐây là plan kỹ thuật: architecture (không null)"))[-1][1]["result"])
