@@ -98,7 +98,9 @@ public class SeedData implements ApplicationRunner {
             db.sql("""
                     INSERT INTO agents (workspace_id, slug, name, role, avatar, system_prompt, model, temperature, tools, desk_seat)
                     VALUES (?, ?, ?, ?, ?, ?, ?, 0.2, ?::jsonb, ?)""")
-                    .params(ws, a.slug(), a.name(), a.role(), a.avatar(), a.prompt(), a.model(), tools, "workspace-" + ++seat).update();
+                    .params(ws, a.slug(), a.name(), a.role(), a.avatar(), a.prompt(), a.model(), tools,
+                            // Tracker không giữ bàn: bàn trống đầu tiên vẫn dành cho agent owner tạo (như workspace được bù Tracker).
+                            a.slug().equals(StatusQuestions.TRACKER) ? null : "workspace-" + ++seat).update();
         }
     }
 

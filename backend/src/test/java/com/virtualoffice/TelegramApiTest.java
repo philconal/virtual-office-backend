@@ -99,7 +99,7 @@ class TelegramApiTest extends IntegrationTest {
             Object result;
             switch (method) {
                 case "getMe" -> {
-                    if (token.contains("bad")) {
+                    if (token.contains(":bad")) { // token ngẫu nhiên là hex, có thể chứa "bad" ở giữa
                         reply(ex, 401, Map.of("ok", false, "error_code", 401, "description", "Unauthorized"));
                         return;
                     }
