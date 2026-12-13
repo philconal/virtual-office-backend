@@ -14,6 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 from agent_runtime.agent import Ctx, build_agent
 from agent_runtime.backend import BackendClient, BackendUnavailable
 from agent_runtime.execute import describe, run_execution
+from agent_runtime.schemas import run_structured
 
 log = logging.getLogger("worker")
 
@@ -127,6 +128,9 @@ class Worker:
 
 def make_run(root, client, saver):
     async def run(claimed, lease):
+        if claimed.config.get("outputSchema"):
+            await run_structured(claimed, lease)
+            return
         try:
             graph = await build_agent(claimed.config, Ctx(root, client, claimed.execution_id, connections=claimed.connections), saver)
         except Exception as e:
