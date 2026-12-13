@@ -416,10 +416,10 @@ class TelegramApiTest extends IntegrationTest {
         assertThat(req.getStatusCode().value()).as(req.getBody()).isEqualTo(201);
         UUID meeting = db.sql("SELECT id FROM meetings WHERE workspace_id = ?").param(ws).query(UUID.class).single();
 
-        await().atMost(Duration.ofSeconds(10)).until(() -> fake.sent(token, chatId).stream()
-                .anyMatch(m -> ((String) m.get("text")).startsWith("Bắt đầu họp")));
-        long botMessage = db.sql("SELECT telegram_message_id FROM telegram_outbox WHERE workspace_id = ? AND ref->>'meetingId' = ? AND status = 'sent'")
-                .params(ws, meeting.toString()).query(Long.class).single();
+        // Chờ dòng outbox đã ghi 'sent' chứ không chờ fake nhận tin: poller ghi DB sau khi gọi API (CI từng đọc trước lúc ghi).
+        long botMessage = await().atMost(Duration.ofSeconds(10)).until(() -> db.sql(
+                "SELECT telegram_message_id FROM telegram_outbox WHERE workspace_id = ? AND ref->>'meetingId' = ? AND status = 'sent'")
+                .params(ws, meeting.toString()).query(Long.class).optional().orElse(null), java.util.Objects::nonNull);
         int before = fake.sent(token, chatId).size();
         fake.push(token, Map.of("message", Map.of("message_id", nextMessage++, "chat", Map.of("id", chatId, "type", "private"),
                 "text", "Nhớ làm cả bản mobile", "reply_to_message", Map.of("message_id", botMessage))));

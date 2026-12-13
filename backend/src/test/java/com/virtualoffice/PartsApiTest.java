@@ -150,7 +150,7 @@ class PartsApiTest extends IntegrationTest {
 
         UUID decision = live(id).get("klead");
         assertThat(schemaOf(decision)).isEqualTo("split");
-        assertThat(input(decision)).contains("Review chưa đạt", "Thiếu test", "parts rỗng để chấp nhận");
+        assertThat(input(decision)).contains("Cần xử lý", "Thiếu test", "parts rỗng để chấp nhận");
         complete(decision, "{\"parts\": [{\"title\": \"Viết test\", \"details\": \"\", \"role\": null, \"agent\": \"kdev2\", \"dueInHours\": 1, \"needsPerson\": false}]}");
         complete(live(id).get("kdev2"), "Đã thêm test");
 
@@ -165,16 +165,19 @@ class PartsApiTest extends IntegrationTest {
                 .anySatisfy(t -> assertThat(t).contains("Thiếu log")).contains("Leader chấp nhận kết quả hiện tại sau review");
     }
 
-    @Test void aFailedPartBlocksWithItsTitle() {
+    @Test void aFailedPartHoldsTheStepForTheTracker() {
         UUID id = requirement();
         complete(live(id).get("klead"), SPLIT);
         var parts = live(id);
         complete(parts.get("kdev1"), "Xong");
         finish(parts.get("kdev2"), "TASK_FAILED", Map.of("error", "model lỗi"));
         complete(parts.get("klead"), "Xong");
+        // Không chặn, không tự giao lại (D5): đứng ở bước chia việc chờ leader quyết qua cảnh báo tracker (VIRT-69).
         String d = detail(id);
-        assertThat(JsonPath.<String>read(d, "$.status")).isEqualTo("blocked");
-        assertThat(JsonPath.<String>read(d, "$.history[-1].reason")).contains("Màn hình ví");
+        assertThat(JsonPath.<String>read(d, "$.status")).isEqualTo("active");
+        assertThat(JsonPath.<Integer>read(d, "$.stepIndex")).isZero();
+        assertThat(JsonPath.<List<String>>read(call(HttpMethod.GET, "/api/requirements/" + id + "/parts", null, owner).getBody(), "$[*].status"))
+                .containsExactlyInAnyOrder("done", "failed", "done");
     }
 
     @Test void anUnknownAssigneeBlocksBeforeAnyPartIsCreated() {

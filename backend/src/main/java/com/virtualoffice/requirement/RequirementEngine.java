@@ -60,6 +60,7 @@ public class RequirementEngine {
             // architecture được phép null (plan không kỹ thuật) nên không kiểm kiểu ở đây, chỉ worker kiểm (thiết kế 11.1).
             "plan", Map.of("summary", String.class, "details", String.class, "branches", List.class, "tasks", List.class),
             "split", Map.of("parts", List.class),
+            "alert_decision", Map.of("action", String.class, "reason", String.class),
             "review", Map.of("passed", Boolean.class, "issues", List.class),
             "meeting_turn", Map.of("text", String.class),
             "meeting_close", Map.of("summary", String.class, "decisions", List.class, "needMoreRounds", Boolean.class));
@@ -465,12 +466,8 @@ public class RequirementEngine {
             return;
         }
         var parts = syncParts(r);
-        if (parts.running() > 0) return;
-        // Phần lỗi/bị huỷ: không tự giao lại (D5); tracker (VIRT-69) báo leader quyết.
-        if (!parts.broken().isEmpty()) {
-            block(r, "Phần việc chưa xong: " + String.join(", ", parts.broken()));
-            return;
-        }
+        // Phần lỗi/bị huỷ: đứng chờ, không tự giao lại (D5); tracker báo leader và thực hiện quyết định (giao lại, bỏ, chia lại).
+        if (parts.running() > 0 || !parts.broken().isEmpty()) return;
         advance(r);
     }
 
@@ -482,11 +479,7 @@ public class RequirementEngine {
         Object phase = r.state().get("phase");
         if ("reworking".equals(phase)) {
             var parts = syncParts(r);
-            if (parts.running() > 0) return;
-            if (!parts.broken().isEmpty()) {
-                block(r, "Phần việc làm lại chưa xong: " + String.join(", ", parts.broken()));
-                return;
-            }
+            if (parts.running() > 0 || !parts.broken().isEmpty()) return; // như assign: tracker lo phần hỏng
             phase = null;
         }
         int round = r.state().get("reviewRound") instanceof Number n ? n.intValue() : 0;
@@ -590,8 +583,7 @@ public class RequirementEngine {
         }
         String plan = planText(r);
         for (var p : resolved) {
-            String input = "Yêu cầu: " + r.title() + "\n\n" + r.body() + "\n\n" + plan + "\n\nPhần việc của bạn: " + p[0] + "\n" + p[1]
-                    + "\nHạn: " + p[3] + " giờ. Làm phần này và trả lời bằng lời: đã làm gì, kết quả ra sao.";
+            String input = partInput(r, plan, (String) p[0], (String) p[1], (Integer) p[3]);
             UUID task = tasks.createForRequirement(r.workspaceId(), r.id(), (String) p[2], input, Map.of());
             var part = db.sql("""
                     INSERT INTO requirement_parts (requirement_id, title, details, agent_id, task_id, due_at, status)
@@ -605,6 +597,58 @@ public class RequirementEngine {
         state.put("phase", phase);
         update(r, "step_state = CAST(:s AS jsonb)", Map.of("s", json.writeValueAsString(state)),
                 List.of(entry(r, "parts_assigned", Map.of("count", resolved.size()))));
+    }
+
+    private static String partInput(Current r, String plan, String title, String details, int hours) {
+        return "Yêu cầu: " + r.title() + "\n\n" + r.body() + "\n\n" + plan + "\n\nPhần việc của bạn: " + title + "\n" + details
+                + "\nHạn: " + hours + " giờ. Làm phần này và trả lời bằng lời: đã làm gì, kết quả ra sao.";
+    }
+
+    // ---- Cho tracker (FR-8.4): thực hiện quyết định của leader trên một phần việc ----
+
+    /** Giao lại phần cho agent khác của nhóm (cùng nội dung, hạn tính lại từ bây giờ). false nếu agent không thuộc nhóm. */
+    @Transactional
+    public boolean reassignPart(UUID requirementId, UUID partId, String slug) {
+        var r = lock(requirementId, null).orElse(null);
+        if (r == null || !r.status().equals("active")) return false;
+        if (!slug.equals(r.leader()) && teams.roster(r.teamId()).stream().noneMatch(m -> m.slug().equals(slug))) return false;
+        var part = db.sql("""
+                SELECT p.title, coalesce(p.details, '') AS details, greatest(1, ceil(extract(epoch FROM (p.due_at - p.created_at)) / 3600))::int AS hours,
+                  t.finished_at IS NOT NULL AS old_done, p.task_id
+                FROM requirement_parts p LEFT JOIN tasks t ON t.id = p.task_id WHERE p.id = ? AND p.requirement_id = ? FOR UPDATE OF p""")
+                .params(partId, requirementId).query().listOfRows();
+        if (part.isEmpty()) return false;
+        var p = part.get(0);
+        // Task cũ còn chạy (quá hạn, mất heartbeat) thì huỷ trước: một phần chỉ một người làm.
+        if (!(Boolean) p.get("old_done") && p.get("task_id") != null) queue.cancel(r.workspaceId(), (UUID) p.get("task_id"));
+        UUID task = tasks.createForRequirement(r.workspaceId(), r.id(), slug,
+                partInput(r, planText(r), (String) p.get("title"), (String) p.get("details"), (Integer) p.get("hours")), Map.of());
+        db.sql("""
+                UPDATE requirement_parts SET agent_id = (SELECT id FROM agents WHERE workspace_id = ? AND slug = ?), task_id = ?, status = 'running',
+                  result = NULL, finished_at = NULL, due_at = now() + make_interval(hours => ?) WHERE id = ?""")
+                .params(r.workspaceId(), slug, task, p.get("hours"), partId).update();
+        queue.publishWorkspace(r.workspaceId(), "PART_ASSIGNED", slug, Map.of("requirementId", r.id().toString(), "partId", partId.toString(),
+                "title", p.get("title"), "agent", slug, "reassigned", true));
+        return true;
+    }
+
+    /** Bỏ phần (leader quyết, FR-7.4); {@code resplit} thì leader chia lại phần đó thành phần mới. */
+    @Transactional
+    public boolean dropPart(UUID requirementId, UUID partId, boolean resplit, String reason) {
+        var r = lock(requirementId, null).orElse(null);
+        if (r == null || !r.status().equals("active")) return false;
+        var title = db.sql("""
+                UPDATE requirement_parts SET status = 'dropped', finished_at = coalesce(finished_at, now()) WHERE id = ? AND requirement_id = ?
+                RETURNING title, task_id""").params(partId, requirementId).query().listOfRows();
+        if (title.isEmpty()) return false;
+        if (title.get(0).get("task_id") instanceof UUID t && db.sql("SELECT finished_at IS NULL FROM tasks WHERE id = ?").param(t)
+                .query(Boolean.class).single()) queue.cancel(r.workspaceId(), t);
+        message(r.id(), "out", null, r.leader(), "note", "Leader bỏ phần \"" + title.get(0).get("title") + "\"" + (resplit ? " và chia lại" : "")
+                + (reason == null || reason.isBlank() ? "" : ": " + reason), null);
+        if (resplit && r.taskId() == null && List.of("assign", "review").contains(r.step().type()))
+            coordinate(r, "split", splitContext(r, List.of("Chia lại phần \"" + title.get(0).get("title") + "\": " + reason)));
+        else drive(r.id());
+        return true;
     }
 
     private record PartSummary(int running, List<String> broken) { }
@@ -646,7 +690,7 @@ public class RequirementEngine {
         var roster = new StringBuilder("\n\n" + planText(r) + "\n\nNgười trong nhóm (agent: vai trò):\n- " + r.leader() + ": leader");
         for (var m : teams.roster(r.teamId())) roster.append("\n- ").append(m.slug()).append(": ").append(m.role());
         if (issues == null) return roster + "\n\nChia plan thành phần việc, mỗi phần giao một người (agent hoặc role).";
-        return roster + "\n\nKết quả hiện tại:\n" + partResults(r) + "\n\nReview chưa đạt:\n" + numbered(issues)
+        return roster + "\n\nKết quả hiện tại:\n" + partResults(r) + "\n\nCần xử lý:\n" + numbered(issues)
                 + "\n\nQuyết định: trả các phần cần làm lại (mỗi phần giao một người), hoặc parts rỗng để chấp nhận kết quả hiện tại.";
     }
 
