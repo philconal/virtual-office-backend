@@ -2,6 +2,8 @@ package com.virtualoffice.requirement;
 
 import com.virtualoffice.execution.ExecutionQueue;
 import com.virtualoffice.task.Tasks;
+import com.virtualoffice.telegram.Telegram;
+import com.virtualoffice.workflow.WorkflowSteps;
 import com.virtualoffice.workflow.WorkflowSteps.Step;
 import java.time.Instant;
 import java.util.HashMap;
@@ -45,14 +47,19 @@ public class RequirementEngine {
      */
     static final Map<String, Map<String, Class<?>>> OUTPUT_SCHEMAS = Map.of(
             // Bước giả chỉ để chạy thử bộ máy; WorkflowSteps không nhận "noop" nên API không tạo được quy trình có nó.
-            "noop", Map.of("ok", Boolean.class));
+            "noop", Map.of("ok", Boolean.class),
+            "clarify", Map.of("questions", List.class, "ready", Boolean.class));
+
+    /** Kết quả {@link #answer}: không ném lỗi, vì handler Telegram gọi trong transaction của update (lỗi = mất cả tin trả lời). */
+    public enum Answer { OK, NOT_WAITING, NOT_FOUND }
 
     private static final Pattern FENCE = Pattern.compile("```(?:json)?\\s*(.*?)```", Pattern.DOTALL);
     private static final TypeReference<List<Step>> STEPS = new TypeReference<>() { };
     private static final Logger log = LoggerFactory.getLogger(RequirementEngine.class);
 
+    /** {@code round}: số lần bước làm rõ hiện tại đã hỏi owner (step_state.round). */
     private record Current(UUID id, UUID workspaceId, String status, String title, String body, int stepIndex, List<Step> steps,
-            UUID taskId, String leader, boolean leaderActive) {
+            UUID taskId, String leader, boolean leaderActive, int round) {
         Step step() {
             return steps.get(stepIndex);
         }
@@ -62,13 +69,15 @@ public class RequirementEngine {
     private final JsonMapper json;
     private final Tasks tasks;
     private final ExecutionQueue queue;
+    private final Telegram telegram;
     private final TransactionTemplate tx;
 
-    RequirementEngine(JdbcClient db, JsonMapper json, Tasks tasks, ExecutionQueue queue, PlatformTransactionManager tm) {
+    RequirementEngine(JdbcClient db, JsonMapper json, Tasks tasks, ExecutionQueue queue, Telegram telegram, PlatformTransactionManager tm) {
         this.db = db;
         this.json = json;
         this.tasks = tasks;
         this.queue = queue;
+        this.telegram = telegram;
         this.tx = new TransactionTemplate(tm);
         // Người nghe sự kiện chạy sau commit của transaction ghi kết quả: phải mở transaction mới, không dùng lại cái đã xong.
         this.tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -106,7 +115,8 @@ public class RequirementEngine {
     private java.util.Optional<Current> lock(UUID requirementId, UUID workspaceId) {
         return db.sql("""
                 SELECT r.id, r.workspace_id, r.status, r.title, r.body, r.step_index, r.step_state->>'taskId' AS task_id,
-                  CAST(v.steps AS text) AS steps, l.slug AS leader, l.archived_at IS NULL AS leader_active
+                  CAST(v.steps AS text) AS steps, l.slug AS leader, l.archived_at IS NULL AS leader_active,
+                  coalesce((r.step_state->>'round')::int, 0) AS round
                 FROM requirements r JOIN workflow_versions v ON v.id = r.workflow_version_id
                 JOIN teams t ON t.id = r.team_id JOIN agents l ON l.id = t.leader_agent_id
                 WHERE r.id = :id AND (CAST(:w AS uuid) IS NULL OR r.workspace_id = :w) FOR UPDATE OF r""")
@@ -115,7 +125,7 @@ public class RequirementEngine {
                         rs.getString("status"), rs.getString("title"), rs.getString("body"), rs.getInt("step_index"),
                         json.readValue(rs.getString("steps"), STEPS),
                         rs.getString("task_id") == null ? null : UUID.fromString(rs.getString("task_id")),
-                        rs.getString("leader"), rs.getBoolean("leader_active")))
+                        rs.getString("leader"), rs.getBoolean("leader_active"), rs.getInt("round")))
                 .optional();
     }
 
@@ -150,7 +160,8 @@ public class RequirementEngine {
     /** Bắt đầu bước hiện tại. Nhánh mới cho mỗi loại bước được hỗ trợ. */
     private void start(Current r) {
         switch (r.step().type()) {
-            case "noop" -> coordinate(r, "noop");
+            case "noop" -> coordinate(r, "noop", "");
+            case "clarify" -> coordinate(r, "clarify", conversation(r.id()));
             default -> block(r, "Loại bước \"" + r.step().type() + "\" chưa chạy được trên phiên bản này");
         }
     }
@@ -159,8 +170,95 @@ public class RequirementEngine {
     private void apply(Current r, Map<String, Object> output) {
         switch (r.step().type()) {
             case "noop" -> advance(r);
+            case "clarify" -> clarified(r, output);
             default -> block(r, "Loại bước \"" + r.step().type() + "\" chưa chạy được trên phiên bản này");
         }
+    }
+
+    /**
+     * Kết quả một vòng làm rõ (FR-4.1–4.3). Đã rõ (hoặc không còn câu hỏi) thì sang bước kế. Đã hỏi đủ {@code maxRounds} lần
+     * mà leader vẫn hỏi thì đi tiếp kèm ghi chú "còn chưa rõ" thay vì hỏi mãi. Còn lại: hỏi owner, chờ ở {@code waiting_owner}.
+     */
+    private void clarified(Current r, Map<String, Object> out) {
+        var questions = ((List<?>) out.get("questions")).stream().map(q -> String.valueOf(q).strip()).filter(q -> !q.isEmpty()).toList();
+        if (Boolean.TRUE.equals(out.get("ready")) || questions.isEmpty()) {
+            advance(r);
+            return;
+        }
+        int max = WorkflowSteps.intOption(r.step(), "maxRounds");
+        if (r.round() >= max) {
+            message(r.id(), "out", null, null, "note",
+                    "Còn chưa rõ sau " + max + " vòng hỏi, leader làm tiếp với giả định của mình:\n" + numbered(questions), null);
+            advance(r);
+            return;
+        }
+        int round = r.round() + 1;
+        if (!update(r, "status = 'waiting_owner', step_state = jsonb_build_object('round', CAST(:round AS int))", Map.of("round", round),
+                List.of(entry(r, "waiting_owner", Map.of("taskId", r.taskId(), "round", round)))))
+            return;
+        message(r.id(), "out", null, r.leader(), "question", numbered(questions), null);
+        // ref.round: câu trả lời muộn cho câu hỏi vòng trước không bị tính là trả lời vòng này.
+        telegram.sendToOwners(r.workspaceId(), "Leader cần làm rõ yêu cầu \"" + r.title() + "\":\n" + numbered(questions)
+                + "\n\nReply vào tin này để trả lời.", null, Map.of("requirementId", r.id().toString(), "kind", "clarify", "round", round));
+        queue.publishWorkspace(r.workspaceId(), "REQUIREMENT_WAITING_OWNER", r.leader(), Map.of("requirementId", r.id().toString(),
+                "status", "waiting_owner", "stepIndex", r.stepIndex(), "kind", "clarify", "questions", questions));
+    }
+
+    /**
+     * Câu trả lời của owner cho câu hỏi làm rõ, từ web hoặc Telegram (FR-4.3, FR-9.5). Câu đầu tiên thắng: khoá dòng + điều kiện
+     * {@code waiting_owner} để câu thứ hai (owner khác, bấm hai lần) nhận NOT_WAITING. Ghi hội thoại + sự kiện kèm owner (FR-9.6)
+     * rồi chạy lại bước làm rõ với hội thoại mới.
+     *
+     * @param round vòng hỏi mà owner trả lời (Telegram biết qua ref); {@code null} = vòng đang chờ (web)
+     */
+    @Transactional
+    public Answer answer(UUID workspaceId, UUID requirementId, UUID userId, String text, String via, Long telegramMessageId, Integer round) {
+        var r = lock(requirementId, workspaceId).orElse(null);
+        if (r == null) return Answer.NOT_FOUND;
+        if (!r.status().equals("waiting_owner") || !r.step().type().equals("clarify") || (round != null && round != r.round()))
+            return Answer.NOT_WAITING;
+        db.sql("""
+                UPDATE requirements SET status = 'active', updated_at = now(), history = history || CAST(? AS jsonb)
+                WHERE id = ? AND status = 'waiting_owner' AND step_index = ?""")
+                .params(json.writeValueAsString(List.of(entry(r, "answered", Map.of("byUserId", userId, "via", via)))), r.id(), r.stepIndex())
+                .update();
+        message(r.id(), "in", userId, null, "answer", text, telegramMessageId);
+        var payload = new HashMap<String, Object>(Map.of("byUserId", userId.toString(), "via", via));
+        changed(r, "active", r.stepIndex(), null, payload);
+        drive(r.id());
+        return Answer.OK;
+    }
+
+    /**
+     * Ghi một dòng hội thoại yêu cầu; {@code agentSlug} là leader khi tin ra. {@code clock_timestamp()} chứ không {@code now()}:
+     * hai dòng trong cùng transaction phải giữ thứ tự (id là uuid, không sắp được).
+     */
+    void message(UUID requirementId, String direction, UUID userId, String agentSlug, String kind, String text, Long telegramMessageId) {
+        db.sql("""
+                INSERT INTO requirement_messages (requirement_id, direction, author_user_id, author_agent_id, kind, text, telegram_message_id, created_at)
+                SELECT r.id, :dir, :user, (SELECT a.id FROM agents a WHERE a.workspace_id = r.workspace_id AND a.slug = :slug), :kind, :text, :tg,
+                  clock_timestamp()
+                FROM requirements r WHERE r.id = :id""")
+                .param("dir", direction).param("user", userId).param("slug", agentSlug).param("kind", kind).param("text", text)
+                .param("tg", telegramMessageId).param("id", requirementId).update();
+    }
+
+    /**
+     * Hội thoại làm rõ đã có, đưa vào đầu vào vòng sau: leader thấy mình đã hỏi gì, owner đã trả lời gì (model demo cũng dựa vào
+     * đây để biết câu hỏi đã được trả lời). Worker bọc cả đầu vào thành dữ liệu (NFR-4), nên lời owner không thành lệnh.
+     */
+    private String conversation(UUID requirementId) {
+        var lines = db.sql("""
+                SELECT CASE kind WHEN 'question' THEN 'Leader hỏi' WHEN 'answer' THEN 'Owner trả lời' ELSE 'Ghi chú' END || ':\n' || text
+                FROM requirement_messages WHERE requirement_id = ? AND kind IN ('question', 'answer', 'note') ORDER BY created_at, id""")
+                .param(requirementId).query(String.class).list();
+        return lines.isEmpty() ? "" : "\n\nHội thoại làm rõ trước đó:\n" + String.join("\n\n", lines);
+    }
+
+    private static String numbered(List<String> questions) {
+        var b = new StringBuilder();
+        for (int i = 0; i < questions.size(); i++) b.append(i == 0 ? "" : "\n").append(i + 1).append(". ").append(questions.get(i));
+        return b.toString();
     }
 
     /**
@@ -187,16 +285,17 @@ public class RequirementEngine {
     }
 
     /** Task điều phối cho leader: {@code requirement_id} trên task, {@code outputSchema} trong snapshot (D2). */
-    private void coordinate(Current r, String schema) {
+    private void coordinate(Current r, String schema, String context) {
         if (!r.leaderActive()) {
             block(r, "Leader của nhóm đã bị lưu trữ");
             return;
         }
         Step s = r.step();
         String input = "Yêu cầu: " + r.title() + "\n\n" + r.body() + "\n\nBước " + (r.stepIndex() + 1) + "/" + r.steps().size() + ": "
-                + s.label() + " (" + s.type() + "). Trả kết quả là một object JSON theo schema \"" + schema + "\".";
+                + s.label() + " (" + s.type() + "). Trả kết quả là một object JSON theo schema \"" + schema + "\"." + context;
         UUID taskId = tasks.createForRequirement(r.workspaceId(), r.id(), r.leader(), input, Map.of("outputSchema", schema));
-        update(r, "step_state = jsonb_build_object('taskId', CAST(:task AS text))", Map.of("task", taskId),
+        // Ghép, không ghi đè: step_state còn giữ trạng thái riêng của bước (vd số vòng đã hỏi của clarify) qua nhiều task.
+        update(r, "step_state = step_state || jsonb_build_object('taskId', CAST(:task AS text))", Map.of("task", taskId),
                 List.of(entry(r, "step_started", Map.of("taskId", taskId))));
     }
 
@@ -231,6 +330,10 @@ public class RequirementEngine {
     }
 
     private void changed(Current r, String status, int stepIndex, String reason) {
+        changed(r, status, stepIndex, reason, Map.of());
+    }
+
+    private void changed(Current r, String status, int stepIndex, String reason, Map<String, Object> extra) {
         Step s = stepIndex < r.steps().size() ? r.steps().get(stepIndex) : null;
         var payload = new HashMap<String, Object>();
         payload.put("requirementId", r.id().toString());
@@ -239,6 +342,7 @@ public class RequirementEngine {
         payload.put("stepId", s == null ? null : s.id());
         payload.put("stepType", s == null ? null : s.type());
         payload.put("reason", reason);
+        payload.putAll(extra);
         queue.publishWorkspace(r.workspaceId(), "REQUIREMENT_STEP_CHANGED", r.leader(), payload);
     }
 

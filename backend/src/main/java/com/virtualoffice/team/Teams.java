@@ -130,15 +130,20 @@ public class Teams {
      * cùng hình dạng lỗi với lúc lưu quy trình. VIRT-57 gọi lại lúc tạo yêu cầu, vì quy trình có thể đã sửa sau khi lưu nhóm.
      */
     public static void requireStaffed(List<Step> steps, List<String> memberRoles) {
+        requireStaffed(steps, memberRoles, "");
+    }
+
+    /** @param who tiền tố của câu lỗi khi kiểm cho nhóm khác nhóm đang sửa (vd lúc lưu quy trình) */
+    public static void requireStaffed(List<Step> steps, List<String> memberRoles, String who) {
         Set<String> roles = memberRoles.stream().map(r -> r.strip().toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
         for (int i = 0; i < steps.size(); i++) {
             Step s = steps.get(i);
             if (NEEDS_MEMBERS.contains(s.type()) && memberRoles.isEmpty())
-                throw new WorkflowSteps.InvalidStep(i, s.id(), "nhóm chưa có thành viên nào cho bước " + s.type());
+                throw new WorkflowSteps.InvalidStep(i, s.id(), who + "nhóm chưa có thành viên nào cho bước " + s.type());
             if (s.options() != null && s.options().get("roles") instanceof List<?> wanted)
                 for (Object label : wanted)
                     if (!roles.contains(label.toString().strip().toLowerCase(Locale.ROOT)))
-                        throw new WorkflowSteps.InvalidStep(i, s.id(), "không có thành viên nào có vai trò \"" + label + "\"");
+                        throw new WorkflowSteps.InvalidStep(i, s.id(), who + "không có thành viên nào có vai trò \"" + label + "\"");
         }
     }
 

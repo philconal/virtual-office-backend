@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 /** Owner và member đều giao và xem yêu cầu; huỷ là owner hoặc chính người tạo (thiết kế mục 9, FR-3.1, FR-3.3). */
 @RestController
@@ -56,6 +57,31 @@ class RequirementController {
     @GetMapping("/api/requirements/{id}")
     Requirements.Requirement get(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         return requirements.get(CurrentUser.from(jwt, workspaces).workspaceId(), id);
+    }
+
+    record MessageIn(@NotBlank @Size(max = 4000) String text) {
+        MessageIn {
+            text = text == null ? null : text.strip();
+        }
+    }
+
+    @GetMapping("/api/requirements/{id}/messages")
+    List<Requirements.Message> messages(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return requirements.messages(CurrentUser.from(jwt, workspaces).workspaceId(), id);
+    }
+
+    /** Owner trả lời câu hỏi làm rõ trên web (FR-4.3); member chỉ xem. */
+    @PostMapping("/api/requirements/{id}/messages")
+    @ResponseStatus(HttpStatus.CREATED)
+    List<Requirements.Message> answer(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id, @Valid @RequestBody MessageIn in) {
+        var cu = CurrentUser.from(jwt, workspaces);
+        permissions.requireOwner(cu);
+        switch (engine.answer(cu.workspaceId(), id, cu.userId(), in.text(), "web", null, null)) {
+            case NOT_FOUND -> throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no requirement " + id);
+            case NOT_WAITING -> throw new ResponseStatusException(HttpStatus.CONFLICT, "Yêu cầu không chờ câu trả lời");
+            case OK -> { }
+        }
+        return requirements.messages(cu.workspaceId(), id);
     }
 
     @PostMapping("/api/requirements/{id}/cancel")
