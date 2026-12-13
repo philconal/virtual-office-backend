@@ -24,14 +24,16 @@ public class Requirements {
     /** {@code steps} là các bước của phiên bản đã ghim; {@code history} là lịch sử bước, cũ trước (FR-3.2). */
     public record Requirement(UUID id, UUID teamId, String teamName, String title, String body, String status, int stepIndex,
             UUID workflowVersionId, List<Step> steps, List<Map<String, Object>> history, UUID createdBy,
-            OffsetDateTime createdAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt) { }
+            OffsetDateTime createdAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt, Map<String, Object> plan, int rejections) { }
 
     private static final TypeReference<List<Step>> STEPS = new TypeReference<>() { };
     private static final TypeReference<List<Map<String, Object>>> HISTORY = new TypeReference<>() { };
+    private static final TypeReference<Map<String, Object>> PLAN = new TypeReference<>() { };
 
     private static final String SELECT = """
             SELECT r.id, r.team_id, t.name AS team_name, r.title, r.body, r.status, r.step_index, r.workflow_version_id,
-              CAST(v.steps AS text) AS steps, CAST(r.history AS text) AS history, r.created_by, r.created_at, r.updated_at, r.finished_at
+              CAST(v.steps AS text) AS steps, CAST(r.history AS text) AS history, r.created_by, r.created_at, r.updated_at, r.finished_at,
+              CAST(r.plan AS text) AS plan, r.rejections
             FROM requirements r JOIN teams t ON t.id = r.team_id JOIN workflow_versions v ON v.id = r.workflow_version_id
             WHERE r.workspace_id = ?""";
 
@@ -105,6 +107,7 @@ public class Requirements {
                 rs.getObject("workflow_version_id", UUID.class), json.readValue(rs.getString("steps"), STEPS),
                 json.readValue(rs.getString("history"), HISTORY), rs.getObject("created_by", UUID.class),
                 rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class),
-                rs.getObject("finished_at", OffsetDateTime.class));
+                rs.getObject("finished_at", OffsetDateTime.class),
+                rs.getString("plan") == null ? null : json.readValue(rs.getString("plan"), PLAN), rs.getInt("rejections"));
     }
 }
