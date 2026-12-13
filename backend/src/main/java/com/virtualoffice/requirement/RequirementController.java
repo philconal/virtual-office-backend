@@ -32,12 +32,14 @@ class RequirementController {
 
     private final Requirements requirements;
     private final RequirementEngine engine;
+    private final Tracker tracker;
     private final Workspaces workspaces;
     private final Permissions permissions;
 
-    RequirementController(Requirements requirements, RequirementEngine engine, Workspaces workspaces, Permissions permissions) {
+    RequirementController(Requirements requirements, RequirementEngine engine, Tracker tracker, Workspaces workspaces, Permissions permissions) {
         this.requirements = requirements;
         this.engine = engine;
+        this.tracker = tracker;
         this.workspaces = workspaces;
         this.permissions = permissions;
     }
@@ -63,6 +65,12 @@ class RequirementController {
         MessageIn {
             text = text == null ? null : text.strip();
         }
+    }
+
+    @GetMapping("/api/requirements/{id}/alerts")
+    List<Tracker.Alert> alerts(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        requirements.get(CurrentUser.from(jwt, workspaces).workspaceId(), id);
+        return tracker.alerts(id);
     }
 
     @GetMapping("/api/requirements/{id}/parts")
