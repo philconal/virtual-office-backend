@@ -64,6 +64,7 @@ class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/invites/*").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/invites/*/accept").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/people/consent/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/kit/**").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/metrics/**", "/actuator/metrics", "/ws", "/error").permitAll()
                         .requestMatchers("/api/**").authenticated()

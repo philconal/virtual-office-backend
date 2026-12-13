@@ -21,7 +21,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 class ConnectionController {
-    record ConnectionIn(@NotBlank String kind, @NotBlank String name, @NotBlank String token) {
+    // Microsoft: token = client secret, kèm tenantId và clientId.
+    record ConnectionIn(@NotBlank String kind, @NotBlank String name, @NotBlank String token, String tenantId,
+            String clientId) {
         ConnectionIn {
             name = name == null ? null : name.strip();
             token = token == null ? null : token.strip();
@@ -53,6 +55,9 @@ class ConnectionController {
     @ResponseStatus(HttpStatus.CREATED)
     Map<String, UUID> create(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ConnectionIn in) {
         var cu = owner(jwt);
+        if ("microsoft".equals(in.kind()))
+            return Map.of("id", connections.createMicrosoft(cu.workspaceId(), cu.userId(), in.name(), in.tenantId(),
+                    in.clientId(), in.token()));
         return Map.of("id", connections.create(cu.workspaceId(), cu.userId(), in.kind(), in.name(), in.token()));
     }
 

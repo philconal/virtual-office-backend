@@ -37,14 +37,44 @@ public class Connections {
     private final Crypto crypto;
     private final GithubGateway github;
     private final AnthropicGateway anthropic;
+    private final MicrosoftGateway microsoft;
     private final JsonMapper json;
 
-    Connections(JdbcClient db, Crypto crypto, GithubGateway github, AnthropicGateway anthropic, JsonMapper json) {
+    Connections(JdbcClient db, Crypto crypto, GithubGateway github, AnthropicGateway anthropic, MicrosoftGateway microsoft,
+            JsonMapper json) {
         this.db = db;
         this.crypto = crypto;
         this.github = github;
         this.anthropic = anthropic;
+        this.microsoft = microsoft;
         this.json = json;
+    }
+
+    public UUID createMicrosoft(UUID workspaceId, UUID userId, String name, String tenantId, String clientId, String secret) {
+        if (tenantId == null || tenantId.isBlank() || clientId == null || clientId.isBlank())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cần tenant id và client id");
+        var app = new MicrosoftGateway.App(tenantId.strip(), clientId.strip(), secret);
+        try {
+            microsoft.verify(app);
+        } catch (HttpClientErrorException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tenant, client id hoặc client secret Microsoft không hợp lệ");
+        } catch (RuntimeException e) {
+            throw badGateway(e, "Không kiểm tra được ứng dụng Microsoft");
+        }
+        return db.sql("""
+                INSERT INTO connections (workspace_id, kind, name, credentials, meta, created_by)
+                VALUES (:w, 'microsoft', :n, :c, CAST(:m AS jsonb), :u) RETURNING id""")
+                .param("w", workspaceId).param("n", name)
+                .param("c", crypto.encrypt(json.writeValueAsString(Map.of("tenantId", app.tenantId(),
+                        "clientId", app.clientId(), "clientSecret", secret))))
+                .param("m", json.writeValueAsString(Map.of("tenantId", app.tenantId(), "clientId", app.clientId())))
+                .param("u", userId).query(UUID.class).single();
+    }
+
+    public Optional<MicrosoftGateway.App> microsoftApp(UUID workspaceId, UUID connectionId) {
+        return db.sql("SELECT credentials FROM connections WHERE id = ? AND workspace_id = ? AND kind = 'microsoft'")
+                .params(connectionId, workspaceId).query(byte[].class).optional()
+                .map(c -> json.readValue(crypto.decrypt(c), MicrosoftGateway.App.class));
     }
 
     public UUID create(UUID workspaceId, UUID userId, String kind, String name, String token) {
