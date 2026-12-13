@@ -5,6 +5,7 @@ import com.virtualoffice.team.Teams;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,7 +38,15 @@ public class Tasks {
 
     @Transactional
     public UUID create(UUID workspaceId, UUID userId, String slug, String text) {
-        return insert(workspaceId, userId, null, slug, text);
+        return insert(workspaceId, userId, null, slug, text, null, Map.of());
+    }
+
+    /**
+     * Task điều phối của một yêu cầu (VIRT-57): gắn {@code requirement_id} và nối thêm {@code extra} (vd {@code outputSchema})
+     * vào snapshot. Không có @Transactional riêng: chạy trong transaction của bộ máy, cùng lúc với việc ghi bước.
+     */
+    public UUID createForRequirement(UUID workspaceId, UUID requirementId, String slug, String text, Map<String, Object> extra) {
+        return insert(workspaceId, null, null, slug, text, requirementId, extra);
     }
 
     @Transactional
@@ -57,20 +66,25 @@ public class Tasks {
                   UNION ALL SELECT t.id, t.parent_task_id, up.d + 1 FROM tasks t JOIN up ON t.id = up.parent_task_id)
                 SELECT max(d) FROM up""").param(parentTask).query(Integer.class).single();
         if (depth >= 2) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "delegation depth limit is 2");
-        return insert((UUID) row.get(0).get("workspace_id"), null, parentTask, slug, text);
+        return insert((UUID) row.get(0).get("workspace_id"), null, parentTask, slug, text, null, Map.of());
     }
 
     public Optional<Status> status(UUID taskId) {
         return db.sql("SELECT status, result, error FROM tasks WHERE id = ?").param(taskId).query(Status.class).optional();
     }
 
-    private UUID insert(UUID workspaceId, UUID userId, UUID parentTaskId, String slug, String text) {
+    private UUID insert(UUID workspaceId, UUID userId, UUID parentTaskId, String slug, String text, UUID requirementId,
+            Map<String, Object> extra) {
         var agent = agents.find(workspaceId, slug)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
         db.sql("SELECT id FROM agents WHERE id = ? AND archived_at IS NULL FOR SHARE").param(agent.id()).query(UUID.class).optional()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no agent " + slug));
-        UUID taskId = db.sql("INSERT INTO tasks (workspace_id, agent_id, created_by, parent_task_id, input) VALUES (?, ?, ?, ?, ?) RETURNING id")
-                .params(workspaceId, agent.id(), userId, parentTaskId, text).query(UUID.class).single();
+        UUID taskId = db.sql("""
+                INSERT INTO tasks (workspace_id, agent_id, created_by, parent_task_id, input, requirement_id) VALUES (?, ?, ?, ?, ?, ?)
+                RETURNING id""")
+                .params(workspaceId, agent.id(), userId, parentTaskId, text, requirementId).query(UUID.class).single();
+        var snapshotExtra = new HashMap<>(leaderExtra(agent.id()));
+        snapshotExtra.putAll(extra);
         db.sql("""
                 INSERT INTO agent_executions (task_id, agent_id, config_snapshot)
                 SELECT :t, id, jsonb_build_object('name', name, 'systemPrompt', system_prompt, 'model', model,
@@ -79,7 +93,7 @@ public class Tasks {
                                 WHERE o.workspace_id = agents.workspace_id AND o.id <> agents.id AND o.archived_at IS NULL))
                   || CAST(:extra AS jsonb)
                 FROM agents WHERE id = :a""")
-                .param("t", taskId).param("a", agent.id()).param("extra", json.writeValueAsString(leaderExtra(agent.id()))).update();
+                .param("t", taskId).param("a", agent.id()).param("extra", json.writeValueAsString(snapshotExtra)).update();
         return taskId;
     }
 

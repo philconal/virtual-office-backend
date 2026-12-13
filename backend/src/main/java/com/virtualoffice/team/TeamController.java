@@ -38,12 +38,13 @@ class TeamController {
 
     @GetMapping("/api/teams")
     List<Teams.Team> list(@AuthenticationPrincipal Jwt jwt) {
-        return teams.list(ownerWorkspace(jwt));
+        // Member cũng được xem nhóm (chỉ đọc) vì member được giao yêu cầu cho một nhóm (FR-3.1); sửa vẫn chỉ owner.
+        return teams.list(CurrentUser.from(jwt, workspaces).workspaceId());
     }
 
     @GetMapping("/api/teams/{id}")
     Teams.Team get(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
-        return teams.get(ownerWorkspace(jwt), id);
+        return teams.get(CurrentUser.from(jwt, workspaces).workspaceId(), id);
     }
 
     @PostMapping("/api/teams")

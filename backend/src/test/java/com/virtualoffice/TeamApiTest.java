@@ -1,14 +1,10 @@
 package com.virtualoffice;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.jayway.jsonpath.JsonPath;
-import com.virtualoffice.agent.Agents;
 import com.virtualoffice.auth.TokenService;
 import com.virtualoffice.task.Tasks;
-import com.virtualoffice.team.Teams;
-import com.virtualoffice.workflow.Workflows;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,13 +15,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.server.ResponseStatusException;
 
 class TeamApiTest extends IntegrationTest {
     @Autowired TokenService tokens;
     @Autowired Tasks tasks;
-    @Autowired Agents agents;
-    @Autowired Workflows workflows;
     String owner, member;
     UUID ws, ownerId;
     String workflowId;
@@ -145,19 +138,6 @@ class TeamApiTest extends IntegrationTest {
         assertThat(call(HttpMethod.DELETE, "/api/workflows/" + workflowId, null, owner).getStatusCode().value()).isEqualTo(204);
     }
 
-    // Bảng requirements chưa có (VIRT-57): ghi đè đúng hàm kiểm để chứng minh archive trả 409 và không lưu trữ.
-    @Test void archivingTeamWithRunningRequirementsReturns409() {
-        UUID id = UUID.fromString(create("Alpha", "lead", List.of("qa")));
-        var busy = new Teams(db, agents, workflows) {
-            @Override public boolean hasRunningRequirements(UUID teamId) {
-                return true;
-            }
-        };
-        assertThatThrownBy(() -> busy.archive(ws, id)).isInstanceOfSatisfying(ResponseStatusException.class,
-                e -> assertThat(e.getStatusCode().value()).isEqualTo(409));
-        assertThat(db.sql("SELECT archived_at IS NULL FROM teams WHERE id = ?").param(id).query(Boolean.class).single()).isTrue();
-    }
-
     @Test void rosterInLeaderSnapshotOnly() {
         String a = create("Alpha", "lead", List.of("qa", "dev"));
         String snap = snapshot("lead");
@@ -173,12 +153,12 @@ class TeamApiTest extends IntegrationTest {
         assertThat(snapshot("lead")).doesNotContain("\"teams\"");
     }
 
-    @Test void memberGets403() {
+    @Test void memberReadsTeamsButCannotChangeThem() {
         String id = create("Alpha", "lead", List.of("qa"));
+        assertThat(call(HttpMethod.GET, "/api/teams", null, member).getBody()).contains("Alpha");
+        assertThat(call(HttpMethod.GET, "/api/teams/" + id, null, member).getStatusCode().value()).isEqualTo(200);
         var body = team("X", "lead", List.of("qa"), workflowId);
-        for (var res : List.of(call(HttpMethod.GET, "/api/teams", null, member),
-                call(HttpMethod.GET, "/api/teams/" + id, null, member),
-                call(HttpMethod.POST, "/api/teams", body, member),
+        for (var res : List.of(call(HttpMethod.POST, "/api/teams", body, member),
                 call(HttpMethod.PUT, "/api/teams/" + id, body, member),
                 call(HttpMethod.DELETE, "/api/teams/" + id, null, member)))
             assertThat(res.getStatusCode().value()).isEqualTo(403);

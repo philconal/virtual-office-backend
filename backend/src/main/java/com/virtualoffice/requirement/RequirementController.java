@@ -1,0 +1,68 @@
+package com.virtualoffice.requirement;
+
+import com.virtualoffice.auth.CurrentUser;
+import com.virtualoffice.workspace.Permissions;
+import com.virtualoffice.workspace.Workspaces;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+/** Owner và member đều giao và xem yêu cầu; huỷ là owner hoặc chính người tạo (thiết kế mục 9, FR-3.1, FR-3.3). */
+@RestController
+class RequirementController {
+    record RequirementIn(@NotNull UUID teamId, @NotBlank @Size(max = 200) String title, @NotBlank @Size(max = 20000) String body) {
+        RequirementIn {
+            title = title == null ? null : title.strip();
+            body = body == null ? null : body.strip();
+        }
+    }
+
+    private final Requirements requirements;
+    private final RequirementEngine engine;
+    private final Workspaces workspaces;
+    private final Permissions permissions;
+
+    RequirementController(Requirements requirements, RequirementEngine engine, Workspaces workspaces, Permissions permissions) {
+        this.requirements = requirements;
+        this.engine = engine;
+        this.workspaces = workspaces;
+        this.permissions = permissions;
+    }
+
+    @PostMapping("/api/requirements")
+    @ResponseStatus(HttpStatus.CREATED)
+    Requirements.Requirement create(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody RequirementIn in) {
+        var cu = CurrentUser.from(jwt, workspaces);
+        return requirements.create(cu.workspaceId(), cu.userId(), in.teamId(), in.title(), in.body());
+    }
+
+    @GetMapping("/api/requirements")
+    List<Requirements.Requirement> list(@AuthenticationPrincipal Jwt jwt) {
+        return requirements.list(CurrentUser.from(jwt, workspaces).workspaceId());
+    }
+
+    @GetMapping("/api/requirements/{id}")
+    Requirements.Requirement get(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return requirements.get(CurrentUser.from(jwt, workspaces).workspaceId(), id);
+    }
+
+    @PostMapping("/api/requirements/{id}/cancel")
+    Requirements.Requirement cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        var cu = CurrentUser.from(jwt, workspaces);
+        permissions.requireOwnerOrCreator(cu, requirements.get(cu.workspaceId(), id).createdBy());
+        engine.cancel(cu.workspaceId(), id, cu.userId());
+        return requirements.get(cu.workspaceId(), id);
+    }
+}
