@@ -149,7 +149,7 @@ class ReportApiTest extends IntegrationTest {
 
     @Test void anInvalidReportBlocksTheRequirement() {
         UUID id = atReportStep();
-        complete(liveTask(id, "rlead", "report"), "{\"summary\": \"Thiếu phần việc\"}");
+        complete(liveTask(id, "rlead", "report"), "{\"summary\": \"Thiếu phần việc\", \"unfinished\": []}");
         String d = detail(id);
         assertThat(JsonPath.<String>read(d, "$.status")).isEqualTo("blocked");
         assertThat(JsonPath.<String>read(d, "$.history[-1].reason")).contains("schema report", "parts");
