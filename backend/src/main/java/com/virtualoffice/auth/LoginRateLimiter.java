@@ -48,6 +48,14 @@ public class LoginRateLimiter {
         byEmail.add(now);
     }
 
+    /** Lần thử vừa ghi bằng {@link #check} thành công: không tính vào hạn mức (chỉ đăng nhập sai mới bị đếm). */
+    public synchronized void succeeded(String ip, String email) {
+        var byIp = hits.get("ip:" + ip);
+        var byEmail = hits.get("email:" + email);
+        if (byIp != null) byIp.pollLast();
+        if (byEmail != null) byEmail.pollLast();
+    }
+
     public synchronized void reset() {
         hits.clear();
     }
