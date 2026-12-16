@@ -54,6 +54,14 @@ async def test_temperature_prompt_and_anthropic_web_search(tmp_path, monkeypatch
     assert seen["tools"][0]["name"] == "web_search"
 
 
+async def test_ollama_output_is_capped(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(agent, "init_chat_model", lambda name, **kw: seen.update(model=(name, kw)) or "m")
+    monkeypatch.setattr(agent, "create_react_agent", lambda model, tools, **kw: None)
+    await build_agent(config(), ctx(tmp_path), None)
+    assert seen["model"][0] == "qwen3" and seen["model"][1]["num_predict"] == agent.OLLAMA_NUM_PREDICT
+
+
 async def test_web_search_cannot_require_approval(tmp_path):
     cfg = config("anthropic:claude-x", ("web_search",))
     cfg["tools"][0]["approval"] = "ask"

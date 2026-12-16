@@ -17,6 +17,7 @@ from agent_runtime.delegate import run_delegate
 from agent_runtime.demo import DemoGraph
 from agent_runtime.mcp import GITHUB_MCP_URL, github_tools, guarded, model_name
 
+OLLAMA_NUM_PREDICT = 4096  # token đầu ra tối đa mỗi lượt gọi (gồm cả phần suy luận)
 WEB_SEARCH = {"type": "web_search_20260318", "name": "web_search", "max_uses": 5}
 
 
@@ -103,7 +104,11 @@ def _model(spec: str, temperature, connections: dict):
     provider, _, name = spec.partition(":")
     extra = {} if temperature is None else {"temperature": temperature}
     if provider == "ollama" and name:
-        return init_chat_model(name, model_provider="ollama", base_url=os.environ.get("OLLAMA_BASE_URL"), **extra)
+        # Ollama mặc định không giới hạn đầu ra: model suy luận (qwen3) đôi khi lặp tới đầy context, giữ worker ~25 phút
+        # mà lease vẫn được gia hạn. Anthropic đã có max_tokens mặc định.
+        # ponytail: hằng số chung cho mọi model Ollama, thêm cấu hình theo agent khi có model cần trả lời dài hơn
+        return init_chat_model(name, model_provider="ollama", base_url=os.environ.get("OLLAMA_BASE_URL"),
+                               num_predict=OLLAMA_NUM_PREDICT, **extra)
     if provider == "anthropic" and name:
         return init_chat_model(name, model_provider="anthropic", **_anthropic_key(connections), **extra)
     raise ConfigError(f"unsupported model {spec}")
