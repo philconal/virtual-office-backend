@@ -41,12 +41,14 @@ class AuthController {
     @PostMapping("/api/auth/login")
     TokenService.Token login(@Valid @RequestBody LoginRequest req, HttpServletRequest http) {
         String email = req.email().strip().toLowerCase();
-        limiter.check(limiter.clientIp(http), email);
+        String ip = limiter.clientIp(http);
+        limiter.check(ip, email);
         var user = db.sql("SELECT id, password_hash FROM users WHERE email = :e")
                 .param("e", email).query(UserRow.class).optional();
         boolean ok = encoder.matches(req.password(), user.map(UserRow::passwordHash).orElse(dummyHash));
         if (user.isEmpty() || !ok)
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Sai email hoặc mật khẩu");
+        limiter.succeeded(ip, email);
         return tokens.issue(user.get().id());
     }
 

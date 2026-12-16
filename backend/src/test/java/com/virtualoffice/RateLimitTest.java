@@ -22,6 +22,14 @@ class RateLimitTest extends IntegrationTest {
         assertThat(login("admin@example.com", "password123", null)).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
     }
 
+    @Test void successfulLoginsAreNotCounted() {
+        for (int i = 0; i < 15; i++)
+            assertThat(login("admin@example.com", "password123", null)).isEqualTo(HttpStatus.OK);
+        for (int i = 0; i < 10; i++)
+            assertThat(login("admin@example.com", "wrong-" + i, null)).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(login("admin@example.com", "password123", null)).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+    }
+
     @Test void limitPerEmailAcrossIps() {
         for (int i = 0; i < 10; i++)
             assertThat(login("victim@example.com", "wrong", "198.51.100." + i)).isEqualTo(HttpStatus.UNAUTHORIZED);
