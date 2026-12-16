@@ -51,8 +51,8 @@ Tag image đang chạy nằm ở `tags.env` (`BACKEND_TAG`, `WORKER_TAG` / `WEB_
    ```bash
    git clone https://github.com/philconal/virtual-office-web $DEPLOY_PATH/virtual-office-web
    cd $DEPLOY_PATH/virtual-office-web/deploy
-   cp .env.example .env && chmod 600 .env   # WEB_DOMAIN, API_HOST=API_DOMAIN
-   ./deploy.sh web latest
+   cp .env.example .env && chmod 600 .env   # WEB_DOMAIN
+   ./deploy.sh web <sha>                    # CI chỉ đẩy vo-web:<sha>, không có tag latest
    ```
 4. Image GHCR: `vo-backend`, `vo-worker`, `vo-web`, `vo-kit` do chính repo của nó đẩy bằng `GITHUB_TOKEN`, nên tự gắn với
    repo đó và theo repo public (đã kiểm 12/12: kéo ẩn danh được), máy chủ không cần `docker login`. Job `image` của
