@@ -41,3 +41,8 @@ async def test_demo_tracker_answers_from_the_overview(tmp_path):
     answer = chunks[-1]["agent"]["messages"][0].content
     assert "Ví ở bước 2/5 (Duyệt plan), 1/3 phần xong, chờ owner duyệt plan, cảnh báo: Phần việc quá hạn" in answer
     assert "Nhóm Web: không có việc đang chạy." in answer
+
+
+def test_team_label_does_not_repeat_nhom():
+    from agent_runtime.demo import team_label
+    assert team_label("Nhóm A") == "Nhóm A" and team_label("nhóm b") == "nhóm b" and team_label("Web") == "Nhóm Web"

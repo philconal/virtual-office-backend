@@ -12,7 +12,7 @@ import jsonschema
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from agent_runtime import agent
-from agent_runtime.demo import scripted
+from agent_runtime.demo import scripted, team_label
 from agent_runtime.execute import add_usage, describe
 
 STR, BOOL, NUM = {"type": "string"}, {"type": "boolean"}, {"type": "number"}
@@ -64,7 +64,7 @@ STEP_PROMPTS = {
 def _roster(config: dict) -> str:
     lines = []
     for team in config.get("teams") or []:
-        lines.append(f"Nhóm {team.get('name')} (bạn là leader):")
+        lines.append(f"{team_label(team.get('name'))} (bạn là leader):")
         lines += [f"- {m.get('name')} (mã {m.get('slug')}), vai trò: {m.get('role') or 'chưa đặt'}" for m in team.get("roster") or []]
     return "\n".join(lines)
 

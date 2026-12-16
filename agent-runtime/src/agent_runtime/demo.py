@@ -13,6 +13,12 @@ from langchain_core.messages import AIMessage, ToolMessage
 from agent_runtime import tools as files
 from agent_runtime.delegate import run_delegate
 
+
+def team_label(name) -> str:
+    """"Nhóm A" stays "Nhóm A", "Web" becomes "Nhóm Web" (VIRT-83)."""
+    name = str(name or "")
+    return name if name.lower().startswith("nhóm") else f"Nhóm {name}"
+
 NOTE = "(demo: a scripted answer. Add API credits and switch the agent model for real work.)"
 
 
@@ -67,7 +73,7 @@ class DemoGraph:
         lines = []
         for team in data["teams"]:
             items = team["requirements"]
-            lines.append(f"Nhóm {team['name']}: " + ("không có việc đang chạy." if not items else "; ".join(
+            lines.append(f"{team_label(team['name'])}: " + ("không có việc đang chạy." if not items else "; ".join(
                 f"{i['title']} ở bước {i['stepNumber']}/{i['stepCount']} ({i['step']}), {i['partsDone']}/{i['partsTotal']} phần xong"
                 + (f", chờ owner {i['waitingOwnerFor']}" if i["waitingOwnerFor"] else "")
                 + (f", cảnh báo: {', '.join(i['alerts'])}" if i["alerts"] else "") for i in items)))

@@ -195,6 +195,11 @@ class ReportApiTest extends IntegrationTest {
         assertThat(outbox("morning_report")).containsExactly("Báo cáo sáng 15/01/2030: không có việc đang chạy.");
     }
 
+    @Test void teamLabelDoesNotRepeatNhom() {
+        assertThat(com.virtualoffice.requirement.MorningReport.teamLabel("Nhóm A")).isEqualTo("Nhóm A");
+        assertThat(com.virtualoffice.requirement.MorningReport.teamLabel("Core")).isEqualTo("Nhóm Core");
+    }
+
     @Test void aPlanWaitingForApprovalComesWithItsLink() {
         UUID id = requirement(team("Core", List.of(step("p", "plan"), step("a", "approval"), step("r", "report"))), "Ví");
         complete(liveTask(id, "rlead", "plan"), """

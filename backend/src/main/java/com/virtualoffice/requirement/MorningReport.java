@@ -98,12 +98,17 @@ public class MorningReport {
         return java.time.ZoneId.of(db.sql("SELECT report_time_zone FROM workspaces WHERE id = ?").param(ws).query(String.class).single());
     }
 
+    /** "Nhóm A" giữ nguyên, "Core" thành "Nhóm Core" (VIRT-83). */
+    public static String teamLabel(String name) {
+        return name.toLowerCase(java.util.Locale.ROOT).startsWith("nhóm") ? name : "Nhóm " + name;
+    }
+
     private String text(UUID ws, LocalDate day) {
         var b = new StringBuilder("Báo cáo sáng " + DAY.format(day));
         int open = 0;
         for (var t : overview.of(ws).teams()) {
             if (t.requirements().isEmpty()) continue;
-            b.append("\n\nNhóm ").append(t.name()).append(" (leader ").append(t.leader()).append("):");
+            b.append("\n\n").append(teamLabel(t.name())).append(" (leader ").append(t.leader()).append("):");
             for (var r : t.requirements()) {
                 open++;
                 b.append("\n- \"").append(r.title()).append("\": bước ").append(r.stepNumber()).append('/').append(r.stepCount())
