@@ -23,6 +23,9 @@ services:
       MASTER_KEY: ${MASTER_KEY}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # Vite dev (npm run dev) proxy /api và /ws nhưng giữ nguyên Origin của trình duyệt, nên backend thấy request khác
+      # origin; thiếu dòng này thì đăng nhập từ trang dev bị 403. Chỉ compose dev: prod bắt buộc tự đặt APP_CORS_ORIGINS
+      APP_CORS_ORIGINS: ${APP_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     ports:
       - "127.0.0.1:8080-8089:8080"
     depends_on:
