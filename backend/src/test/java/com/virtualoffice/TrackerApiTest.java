@@ -155,6 +155,25 @@ class TrackerApiTest extends IntegrationTest {
                 .anySatisfy(t -> assertThat(t).contains("Leader cần owner quyết", "cần owner chọn"));
     }
 
+    @Test void aBlockedStepAsksTheOwnerOnceAndClosesWhenCancelled() {
+        UUID id = requirement(meetingTeamId);
+        UUID turn = db.sql("SELECT id FROM tasks WHERE requirement_id = ? AND finished_at IS NULL").param(id).query(UUID.class).single();
+        finish(turn, "TASK_FAILED", Map.of("error", "model 'x' not found"));
+        assertThat(JsonPath.<String>read(detail(id), "$.status")).isEqualTo("blocked");
+        tracker.scan();
+        tracker.scan();
+        assertThat(alerts(id)).singleElement().satisfies(a -> {
+            assertThat(a.get("kind")).isEqualTo("step_blocked");
+            assertThat(a.get("task_id")).isNull(); // không giao leader: leader không gỡ được bước bị chặn
+            assertThat((String) a.get("decision")).contains("ask_owner");
+        });
+        assertThat(JsonPath.<List<String>>read(call(HttpMethod.GET, "/api/requirements/" + id + "/messages", null).getBody(), "$[*].text"))
+                .singleElement().satisfies(t -> assertThat(t).contains("bị chặn", "model 'x' not found"));
+        assertThat(call(HttpMethod.POST, "/api/requirements/" + id + "/cancel", null).getStatusCode().is2xxSuccessful()).isTrue();
+        tracker.scan();
+        assertThat(alerts(id)).singleElement().satisfies(a -> assertThat(a.get("open")).isEqualTo(false));
+    }
+
     @Test void eachKindOfProblemGetsOneAlert() {
         UUID id = requirement(teamId);
         complete(liveTask(id, "tlead", "split"), """

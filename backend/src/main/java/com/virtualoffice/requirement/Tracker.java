@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -35,7 +36,8 @@ public class Tracker {
             "meeting_turn_waiting", "Lượt họp chờ quá 15 phút vì agent đang bận",
             "approval_waiting", "Chờ owner duyệt \"Hỏi trước\" quá 4 giờ",
             "budget", "Workspace đã hết hạn mức tháng",
-            "person_unavailable", "Người thật cần cho bước chưa sẵn sàng quá hạn bước");
+            "person_unavailable", "Người thật cần cho bước chưa sẵn sàng quá hạn bước",
+            "step_blocked", "Bước bị chặn vì task của bước lỗi");
 
     /**
      * Mọi vấn đề hiện có: (yêu cầu, phần việc hoặc null, loại, mô tả ngắn). Chỉ yêu cầu đang chạy hoặc chờ owner; yêu cầu đã
@@ -79,7 +81,10 @@ public class Tracker {
             FROM live l JOIN workspaces w ON w.id = l.workspace_id
               JOIN LATERAL (SELECT coalesce(sum(cost_usd), 0)::numeric(10,2) AS spent FROM usage_records u
                             WHERE u.workspace_id = w.id AND u.created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') s ON true
-            WHERE s.spent >= w.monthly_budget_usd""";
+            WHERE s.spent >= w.monthly_budget_usd
+            UNION ALL
+            SELECT r.id, NULL, 'step_blocked', coalesce(r.history->-1->>'reason', 'không rõ lý do')
+            FROM requirements r WHERE r.status = 'blocked'""";
 
     private final JdbcClient db;
     private final RequirementEngine engine;
@@ -88,10 +93,12 @@ public class Tracker {
     private final Telegram telegram;
     private final JsonMapper json;
     private final TransactionTemplate tx;
+    private final String webUrl;
 
     Tracker(JdbcClient db, RequirementEngine engine, Tasks tasks, ExecutionQueue queue, Telegram telegram, JsonMapper json,
-            PlatformTransactionManager tm) {
+            PlatformTransactionManager tm, @Value("${app.web-url:}") String webUrl) {
         this.db = db;
+        this.webUrl = webUrl.endsWith("/") ? webUrl.substring(0, webUrl.length() - 1) : webUrl;
         this.json = json;
         this.engine = engine;
         this.tasks = tasks;
@@ -142,6 +149,15 @@ public class Tracker {
                 "kind", kind, "label", LABEL.get(kind), "detail", detail));
         if (partId != null) payload.put("partId", partId.toString());
         queue.publishWorkspace(ws, "TRACKER_ALERT", leader, payload);
+        if (kind.equals("step_blocked")) {
+            // Leader không có action nào gỡ được bước bị chặn (reassign/drop/split cần phần việc): hỏi thẳng owner, một lần.
+            // ponytail: owner chỉ huỷ được; thêm action "chạy lại bước" khi cần gỡ chặn mà không huỷ.
+            askOwner(ws, requirementId, "Yêu cầu \"" + r.get("title") + "\" bị chặn: " + detail + ". Xem và huỷ yêu cầu"
+                    + (webUrl.isEmpty() ? " trên web." : ": " + webUrl + "/#/requirements/" + requirementId));
+            record(alertId, Map.of("action", "ask_owner", "reason", "Tracker hỏi owner trực tiếp: leader không gỡ được bước bị chặn",
+                    "applied", true));
+            return;
+        }
         if (!(Boolean) r.get("leader_active")) return; // không có ai quyết: cảnh báo vẫn hiện trong timeline
         var candidates = db.sql("""
                 SELECT a.slug || ' (' || a.role || ')' FROM team_members m JOIN agents a ON a.id = m.agent_id
@@ -189,10 +205,8 @@ public class Tracker {
             case "drop" -> part != null && engine.dropPart(req, part, false, reason);
             case "split" -> part != null && engine.dropPart(req, part, true, reason);
             case "ask_owner" -> {
-                String text = "Leader cần owner quyết về yêu cầu \"" + a.get("title") + "\": " + LABEL.get((String) a.get("kind")) + " ("
-                        + a.get("detail") + "). " + reason;
-                engine.message(req, "out", null, null, "question", text, null);
-                telegram.sendToOwners((UUID) a.get("workspace_id"), text, null, Map.of("requirementId", req.toString(), "kind", "alert"));
+                askOwner((UUID) a.get("workspace_id"), req, "Leader cần owner quyết về yêu cầu \"" + a.get("title") + "\": "
+                        + LABEL.get((String) a.get("kind")) + " (" + a.get("detail") + "). " + reason);
                 yield true;
             }
             case "wait" -> true;
@@ -201,6 +215,11 @@ public class Tracker {
         var decision = new java.util.HashMap<String, Object>(Map.of("action", action, "reason", reason, "applied", done));
         if (agent != null) decision.put("agent", agent);
         record(alert, decision);
+    }
+
+    private void askOwner(UUID ws, UUID req, String text) {
+        engine.message(req, "out", null, null, "question", text, null);
+        telegram.sendToOwners(ws, text, null, Map.of("requirementId", req.toString(), "kind", "alert"));
     }
 
     private void record(UUID alert, Map<String, Object> decision) {
